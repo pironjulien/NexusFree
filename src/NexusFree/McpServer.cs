@@ -51,13 +51,13 @@ public sealed class McpServer
 
             if (request == null) continue;
 
-            string? method = request["method"]?.GetValue<string>();
-            if (string.IsNullOrEmpty(method)) continue;
+            // A message whose method is not a string is skipped like any other malformed line: it never ends the server.
+            if (request["method"] is not JsonValue methodValue || !methodValue.TryGetValue(out string? method) || string.IsNullOrEmpty(method)) continue;
 
             if (method == "notifications/cancelled")
             {
                 // The id as written (1 and "1" are two requests).
-                if (request["params"]?["requestId"] is { } cancelled && inFlight.TryGetValue(cancelled.ToJsonString(), out var target))
+                if (request["params"] is JsonObject notice && notice["requestId"] is { } cancelled && inFlight.TryGetValue(cancelled.ToJsonString(), out var target))
                 {
                     try { target.Cancel(); } catch (ObjectDisposedException) { } // it has just ended
                 }

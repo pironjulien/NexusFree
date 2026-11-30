@@ -30,7 +30,7 @@ public static class Program
         }
         if (UnknownArgument(args) is { } unknown)
         {
-            Console.Error.WriteLine($"NexusFree: unknown argument '{unknown}'.");
+            Console.Error.WriteLine(WithValue.Contains(unknown) ? $"NexusFree: '{unknown}' needs a value." : $"NexusFree: unknown argument '{unknown}'.");
             Console.Error.WriteLine(Usage);
             return 2;
         }
@@ -126,12 +126,19 @@ public static class Program
     /// <summary>Windows' STILL_ACTIVE: the exit code of <c>--result</c> for a request that has not ended yet.</summary>
     internal const int StillActive = 259;
 
-    /// <summary>The first argument the engine does not know (a value after --agent, --exec or --user-sid is not one), or null.</summary>
+    /// <summary>The first argument the engine does not know (a value after --agent, --exec, --result or --user-sid is not
+    /// one) or that lacks its value, or null.</summary>
     internal static string? UnknownArgument(string[] args)
     {
         for (int i = 0; i < args.Length; i++)
         {
-            if (WithValue.Contains(args[i])) { i++; continue; }
+            if (WithValue.Contains(args[i]))
+            {
+                // Without its value it is refused too: `NexusFree.exe --exec` alone started the silent MCP server.
+                if (i + 1 >= args.Length) return args[i];
+                i++;
+                continue;
+            }
             if (!Flags.Contains(args[i])) return args[i];
         }
         return null;

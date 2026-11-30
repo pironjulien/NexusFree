@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- A malformed message from the AI app (a `method` that is not text, a cancellation whose `params` is not an object)
+  no longer ends the NexusFree server of that session: it is skipped like any other unreadable line.
+- `NexusFree.exe --exec`, `--result` or `--agent` without its value is refused with the usage text, instead of
+  starting the MCP server, which waits on standard input and looks frozen.
+
 ## [1.6.0] - 2026-11-28
 
 ### Added

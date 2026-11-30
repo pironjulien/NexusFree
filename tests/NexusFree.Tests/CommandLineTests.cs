@@ -20,6 +20,9 @@ public sealed class CommandLineTests
     [InlineData("--helpp", "--helpp")]
     [InlineData("--mcp --debug", "--debug")]
     [InlineData("whoami", "whoami")]
+    [InlineData("--exec", "--exec")] // a value is missing: refused, never the silent MCP server
+    [InlineData("--result", "--result")]
+    [InlineData("--mcp --agent", "--agent")]
     public void An_unknown_argument_is_named(string line, string expected) => Assert.Equal(expected, Program.UnknownArgument(Split(line)));
 
     [Fact]

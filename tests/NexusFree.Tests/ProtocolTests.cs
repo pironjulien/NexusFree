@@ -78,6 +78,30 @@ public class ProtocolTests
         Assert.NotNull(resp["result"]);
     }
 
+    /// <summary>A malformed message (a method or params of the wrong JSON type) is skipped: it ended the server loop
+    /// with an exception, and with it the AI session's NexusFree.</summary>
+    [Fact]
+    public async Task Malformed_Messages_Are_Skipped_And_The_Server_Keeps_Answering()
+    {
+        var input = new StringReader(string.Join('\n',
+            """{"jsonrpc":"2.0","id":1,"method":5}""",
+            """{"jsonrpc":"2.0","id":2,"method":{"name":"ping"}}""",
+            """{"jsonrpc":"2.0","method":"notifications/cancelled","params":[1]}""",
+            """{"jsonrpc":"2.0","method":"notifications/cancelled","params":"1"}""",
+            """{"jsonrpc":"2.0","id":3,"method":"ping"}"""));
+        var text = new StringWriter();
+        var output = TextWriter.Synchronized(text);
+        string Written() { lock (output) return text.ToString(); }
+
+        await McpServer.RunAsync(input, output, McpServer.HandleRequestAsync, TestContext.Current.CancellationToken);
+
+        for (int i = 0; i < 100 && !Written().Contains("\"id\":3", StringComparison.Ordinal); i++) await Task.Delay(50, TestContext.Current.CancellationToken);
+        string written = Written();
+        Assert.Contains("\"id\":3", written, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"id\":1", written, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"id\":2", written, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task FreeStatus_ToolCall_Returns_Json_Status()
     {
