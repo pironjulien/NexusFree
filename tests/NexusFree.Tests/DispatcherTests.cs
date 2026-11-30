@@ -141,6 +141,32 @@ public sealed class DispatcherTests : IDisposable
         Assert.Equal("", Dispatcher.DecodeOutput([], oem));
     }
 
+    /// <summary>The shell runs under SYSTEM: a <c>pwsh.exe</c> found through PATH counts only where no ordinary account
+    /// can write (it was taken from any PATH folder, this test's own temporary one included).</summary>
+    [Fact]
+    public void Shell_Is_Never_Taken_From_A_Path_Folder_An_Ordinary_Account_Can_Change()
+    {
+        string windowsPowerShell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        string writable = Folder("tools");
+        Directory.CreateDirectory(writable);
+        File.WriteAllText(Path.Combine(writable, "pwsh.exe"), "planted");
+        string absent = Path.Combine(_spool, "absent", "pwsh.exe");
+
+        Assert.False(Dispatcher.OnlyAdministratorsCanChange(writable));
+        Assert.False(Dispatcher.OnlyAdministratorsCanChange(Path.Combine(writable, "pwsh.exe")));
+        Assert.False(Dispatcher.OnlyAdministratorsCanChange(absent));
+        Assert.True(Dispatcher.OnlyAdministratorsCanChange(Path.GetDirectoryName(windowsPowerShell)!));
+        Assert.True(Dispatcher.OnlyAdministratorsCanChange(windowsPowerShell));
+
+        Assert.Equal(windowsPowerShell, Dispatcher.FindPowerShell(absent, writable + Path.PathSeparator + "relative"));
+        Assert.Equal(Path.Combine(writable, "pwsh.exe"), Dispatcher.FindPowerShell(Path.Combine(writable, "pwsh.exe"), "")); // the machine-wide one, as given
+
+        // A real machine-wide PowerShell 7, reached through PATH alone, is still found.
+        string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7");
+        if (File.Exists(Path.Combine(installed, "pwsh.exe")))
+            Assert.Equal(Path.Combine(installed, "pwsh.exe"), Dispatcher.FindPowerShell(absent, writable + Path.PathSeparator + installed));
+    }
+
     [Fact]
     public void Authorized_Account_Comes_From_A_Valid_Sid_Only()
     {

@@ -79,18 +79,55 @@ internal sealed class Dispatcher
     }
 
     /// <summary>PowerShell 7 when installed (its machine-wide folder, then the system PATH), else Windows PowerShell.</summary>
-    internal static string FindPowerShell()
+    internal static string FindPowerShell() => FindPowerShell(
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7", "pwsh.exe"),
+        Environment.GetEnvironmentVariable("PATH") ?? "");
+
+    /// <summary><paramref name="machineWide"/> when it exists, else the first <c>pwsh.exe</c> of <paramref name="path"/>
+    /// that only administrators can change, else Windows PowerShell. The shell runs under SYSTEM: a PATH folder where
+    /// an ordinary account can write (a tool installed at the root of a drive, for instance) never provides it.</summary>
+    internal static string FindPowerShell(string machineWide, string path)
     {
-        string programFiles = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "PowerShell", "7", "pwsh.exe");
-        if (File.Exists(programFiles)) return programFiles;
-        foreach (string entry in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        if (File.Exists(machineWide)) return machineWide;
+        foreach (string entry in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             string directory = entry.Trim('"');
             if (!Path.IsPathFullyQualified(directory)) continue; // never a relative PATH entry under SYSTEM
             string candidate = Path.Combine(directory, "pwsh.exe");
-            if (File.Exists(candidate)) return candidate;
+            if (File.Exists(candidate) && OnlyAdministratorsCanChange(directory) && OnlyAdministratorsCanChange(candidate)) return candidate;
         }
         return Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+    }
+
+    private const string TrustedInstallerSid = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+    // Changing a file or a folder's content, or the rights that protect it; the last two are GENERIC_WRITE and GENERIC_ALL.
+    private const FileSystemRights ChangeRights = FileSystemRights.WriteData | FileSystemRights.AppendData | FileSystemRights.DeleteSubdirectoriesAndFiles
+        | FileSystemRights.Delete | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership | (FileSystemRights)0x40000000 | (FileSystemRights)0x10000000;
+
+    /// <summary>True when the file or folder belongs to SYSTEM, Administrators or TrustedInstaller and its ACL lets no
+    /// other account change it (entries that only apply to what is created inside are not about it). False when its
+    /// rights cannot be read.</summary>
+    internal static bool OnlyAdministratorsCanChange(string path)
+    {
+        try
+        {
+            FileSystemSecurity acl = Directory.Exists(path)
+                ? new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                : new FileInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
+            static bool Trusted(string? sid) => sid is SystemSid or AdministratorsSid or TrustedInstallerSid;
+            if (!Trusted(acl.GetOwner(typeof(SecurityIdentifier))?.Value)) return false;
+            foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            {
+                if (rule.AccessControlType != AccessControlType.Allow || (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0) continue;
+                if ((rule.FileSystemRights & ChangeRights) != 0 && !Trusted(rule.IdentityReference.Value)) return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or PrivilegeNotHeldException)
+        {
+            return false;
+        }
     }
 
     internal bool SpoolReady() =>

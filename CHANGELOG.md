@@ -5,6 +5,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-11-30
+
+### Security
+- Installation refuses a spool folder it cannot vouch for. `%ProgramData%` lets every Windows account create folders,
+  so another account of the PC could prepare `%ProgramData%\NexusFree` (or one of its folders) as a link or as its own
+  folder before NexusFree was first installed, and later change the authorized account's requests before `SYSTEM` ran
+  them. The setup now keeps an existing spool folder only when it is a real folder owned by `SYSTEM` or
+  Administrators; otherwise it stops before installing anything and names the folder to remove. An installation made
+  on a PC where no other account had prepared that folder was not exposed; updating checks it again.
+- The `SYSTEM` shell is never taken from a folder an ordinary account can change. When PowerShell 7 is not in
+  `%ProgramFiles%\PowerShell\7`, it is looked for in the system `PATH`: a `pwsh.exe` is now used only when it and its
+  folder belong to `SYSTEM`, Administrators or TrustedInstaller and no other account can write there; otherwise
+  Windows PowerShell is used.
+
 ### Fixed
 - A malformed message from the AI app (a `method` that is not text, a cancellation whose `params` is not an object)
   no longer ends the NexusFree server of that session: it is skipped like any other unreadable line.
@@ -269,7 +283,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/pironjulien/NexusFree/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/pironjulien/NexusFree/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/pironjulien/NexusFree/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/pironjulien/NexusFree/compare/v1.4.1...v1.4.2

@@ -64,6 +64,15 @@ internal static class SystemSetup
     {
         string installed = Path.Combine(layout.InstallDir, "NexusFree.exe");
 
+        // The spool first, before anything is installed: the ACL of the root, then each folder's own (a request carries
+        // its rights only while it is in the inbox). A folder this setup cannot vouch for is refused, nothing changed.
+        string spool = layout.SpoolDir;
+        SetSpoolAcl(spool, user, FileSystemRights.ReadAndExecute);
+        SetSpoolAcl(Path.Combine(spool, "inbox"), user, FileSystemRights.Modify);
+        SetSpoolAcl(Path.Combine(spool, "outbox"), user, FileSystemRights.Modify);
+        SetSpoolAcl(Path.Combine(spool, "logs"), user, FileSystemRights.ReadAndExecute);
+        SetSpoolAcl(Path.Combine(spool, "staging"), user, null);
+
         // %ProgramFiles%\NexusFree: the dispatcher and the authorized account, writable by SYSTEM and Administrators
         // only (the ACL %ProgramFiles% gives it).
         Directory.CreateDirectory(layout.InstallDir);
@@ -71,14 +80,6 @@ internal static class SystemSetup
             Replace(engine, installed);
         File.WriteAllText(Path.Combine(layout.InstallDir, "config.json"),
             new JsonObject { ["userSid"] = user.Value }.ToJsonString(Engine.ReadableJson), new UTF8Encoding(false));
-
-        // The ACL of the root first, then each folder's own: a request carries its rights only while it is in the inbox.
-        string spool = layout.SpoolDir;
-        SetSpoolAcl(spool, user, FileSystemRights.ReadAndExecute);
-        SetSpoolAcl(Path.Combine(spool, "inbox"), user, FileSystemRights.Modify);
-        SetSpoolAcl(Path.Combine(spool, "outbox"), user, FileSystemRights.Modify);
-        SetSpoolAcl(Path.Combine(spool, "logs"), user, FileSystemRights.ReadAndExecute);
-        SetSpoolAcl(Path.Combine(spool, "staging"), user, null);
 
         // The task runs the engine itself: no shell between Task Scheduler and the dispatcher.
         SystemTask.Register(layout.TaskName, TaskXml(installed), TaskSddl(user));
@@ -136,8 +137,29 @@ internal static class SystemSetup
 
     private static void SetSpoolAcl(string path, SecurityIdentifier user, FileSystemRights? userRights)
     {
-        var directory = Directory.CreateDirectory(path);
+        using var identity = WindowsIdentity.GetCurrent();
+        DirectoryInfo directory = OwnSpoolFolder(path, System, Administrators, identity.User!);
         directory.SetAccessControl(SpoolSecurity(user, userRights));
+    }
+
+    /// <summary>
+    /// The spool folder <paramref name="path"/>, created when missing. %ProgramData% lets every account create folders,
+    /// so one that is already there may have been left by anyone before the first installation: it is kept only when
+    /// it is a real folder (a link would send the spool wherever its author chose, whatever ACL it is given here) owned
+    /// by one of <paramref name="trusted"/> (SYSTEM, Administrators, or the account running this setup; an owner could
+    /// have kept the right to change its ACL back). Anything else is refused, untouched: removing it is left to an
+    /// administrator who can look at it first.
+    /// </summary>
+    internal static DirectoryInfo OwnSpoolFolder(string path, params SecurityIdentifier[] trusted)
+    {
+        DirectoryInfo directory = Directory.CreateDirectory(path);
+        directory.Refresh();
+        if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException($"{path} is a link, not a folder NexusFree created: remove it, then install again.");
+        var owner = directory.GetAccessControl(AccessControlSections.Owner).GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        if (owner is null || !trusted.Contains(owner))
+            throw new InvalidOperationException($"{path} already exists and belongs to {owner?.Value ?? "nobody"}, not to SYSTEM or Administrators: remove it, then install again.");
+        return directory;
     }
 
     /// <summary>Who may see and start the task: SYSTEM and Administrators (full), the authorized account (read and

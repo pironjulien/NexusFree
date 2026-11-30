@@ -128,6 +128,66 @@ public sealed class SetupTests : IDisposable
         Assert.False(File.Exists(target + ".old-12345678"));
     }
 
+    private string Junction(string name, string target)
+    {
+        string link = Path.Join(root, name);
+        Directory.CreateDirectory(target);
+        using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+            Path.Join(Environment.SystemDirectory, "cmd.exe"), $"/c mklink /J \"{link}\" \"{target}\"")
+        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })!;
+        mklink.WaitForExit();
+        Assert.True((File.GetAttributes(link) & FileAttributes.ReparsePoint) != 0, "The junction was not created.");
+        return link;
+    }
+
+    /// <summary>%ProgramData% lets every account create folders: a spool folder already there is kept only when it is
+    /// a real folder of a trusted owner (any existing folder or link was accepted and given the spool's ACL).</summary>
+    [Fact]
+    public void Spool_folder_left_by_someone_else_is_refused_untouched()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        SecurityIdentifier me = identity.User!;
+        SecurityIdentifier owner = (SecurityIdentifier)new DirectoryInfo(root).GetAccessControl().GetOwner(typeof(SecurityIdentifier))!;
+
+        // Created here, or already there and owned by a trusted account: kept.
+        Assert.True(SystemSetup.OwnSpoolFolder(Path.Join(root, "new"), owner, me).Exists);
+        Assert.True(SystemSetup.OwnSpoolFolder(Path.Join(root, "new"), owner, me).Exists);
+
+        // Already there and owned by an account that is not trusted: refused.
+        var foreign = Assert.Throws<InvalidOperationException>(() => SystemSetup.OwnSpoolFolder(Path.Join(root, "new"), User));
+        Assert.Contains(owner.Value, foreign.Message, StringComparison.Ordinal);
+
+        // A link, even one a trusted account owns: refused, and what it points to is left alone.
+        string elsewhere = Path.Join(root, "elsewhere");
+        string link = Junction("link", elsewhere);
+        Assert.Throws<InvalidOperationException>(() => SystemSetup.OwnSpoolFolder(link, owner, me));
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+    }
+
+    /// <summary>The real setup refuses a spool planted before it, and installs nothing (elevated runs only).</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("inbox")]
+    public void Setup_refuses_a_spool_planted_as_a_link_before_installing_anything(string planted)
+    {
+        Assert.SkipUnless(SystemSetup.IsElevated(), "Needs an elevated run (the CI runners are).");
+        string task = "NexusFree-Test-" + Guid.NewGuid().ToString("N")[..8];
+        var layout = new SystemSetup.Layout(Path.Join(root, "install"), Path.Join(root, "spool"), task);
+        string engine = Path.Join(root, "engine.exe");
+        File.WriteAllText(engine, "engine");
+        string elsewhere = Path.Join(root, "elsewhere");
+        if (planted.Length > 0) Directory.CreateDirectory(layout.SpoolDir);
+        Junction(Path.Join("spool", planted).TrimEnd(Path.DirectorySeparatorChar), elsewhere);
+        try
+        {
+            Assert.Throws<InvalidOperationException>(() => SystemSetup.Install(layout, User, engine));
+            Assert.False(Directory.Exists(layout.InstallDir));
+            Assert.False(SystemTask.Query(task).Found);
+            Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+        }
+        finally { SystemTask.Delete(task); }
+    }
+
     /// <summary>The whole privileged setup, for real, into this test's own folders and task (elevated runs only).</summary>
     [Fact]
     public void Setup_registers_the_task_and_protects_the_spool()
