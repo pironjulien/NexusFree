@@ -53,7 +53,19 @@ after a single elevation at install time.
   out leaves it running, 24 hours at most.
 - `free_result(id)`: after a wait that timed out, the result of that request by its id (kept 24 hours), or its state
   while it still runs. Runs nothing.
-- `free_status()`: whether the `SYSTEM` task and the spool are installed.
+- `free_status(id?)`: whether the `SYSTEM` task and the spool are installed, with the last lines of the `SYSTEM` log,
+  or only those of request `id`. Runs nothing.
+
+### Logs
+
+- `%ProgramData%\NexusFree\logs\elevation.log`, written under `SYSTEM`, read-only for the authorized account: one line
+  per step of a request, by its id (started, finished with its exit code and duration, stopped, refused with its cause
+  such as the request file's owner, failed with the exception). Never the command. Renamed `elevation.log.1` at 1 MB
+  (one previous file kept). `free_status` shows its last 30 lines, or a request's lines with `id`.
+- `%USERPROFILE%\.nexus\journal\free\<agent>\<YYYY-MM>.jsonl`, the Nexus tools' shared journal: one line per tool
+  call, the request id as `appel`, the executable but never the command. A wait that times out is `~` (`délai
+  dépassé`), not a failure: the command keeps running, and the `free_result` call that reads its end journals its real
+  outcome. A client other than Claude, Codex or Antigravity is journaled as `unknown`; `NEXUS_JOURNAL=0` turns it off.
 
 ## 🚀 Install
 
@@ -122,7 +134,7 @@ flowchart LR
   elevated setup) and `--dispatch` (the SYSTEM side).
 - **Dispatcher** (`NexusFree.exe --dispatch`, the same engine copied to `%ProgramFiles%\NexusFree`): the scheduled task's
   only action, under `SYSTEM`. It moves each request out of the inbox, checks that its file belongs to the authorized
-  account, runs it, and writes the answer to the outbox (a temporary file renamed once complete). Every request is logged in `logs\elevation.log` (its id and exit code, never the command); the engine removes answers nobody collected after 24 hours. While a command runs, the dispatcher watches the inbox for its caller's stop request (`<id>.cancel`, checked like a request) and then ends the command's whole process tree (a Windows job object). A command still running after 24 hours is ended the same way and answered as such (exit code 137); a command too long for a command line runs from a script written to `staging`.
+  account, runs it, and writes the answer to the outbox (a temporary file renamed once complete). Every request is logged in `logs\elevation.log` (its id, exit code, duration and the cause of a refusal, never the command; rotated at 1 MB); the engine removes answers nobody collected after 24 hours. While a command runs, the dispatcher watches the inbox for its caller's stop request (`<id>.cancel`, checked like a request) and then ends the command's whole process tree (a Windows job object). A command still running after 24 hours is ended the same way and answered as such (exit code 137); a command too long for a command line runs from a script written to `staging`.
 
 <details>
 <summary><b>Access rights</b> (set by <code>NexusFree.exe --setup-system</code>, by SID so any Windows language works)</summary>

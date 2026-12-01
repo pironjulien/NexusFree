@@ -42,14 +42,20 @@ internal sealed class Dispatcher
     /// <summary>The longest command line Windows starts a process with.</summary>
     internal const int CommandLineLimit = 32767;
 
+    /// <summary>The size past which <c>elevation.log</c> is renamed <c>elevation.log.1</c> (replacing the previous one) and
+    /// a new log is started: the two files keep at most about twice this.</summary>
+    internal const long LogLimit = 1024 * 1024;
+
     private readonly string _inbox, _staging, _outbox, _logs, _logFile;
     private readonly HashSet<string> _owners;
     private readonly string _shell;
     private readonly TimeSpan _commandLimit;
+    private readonly long _logLimit;
 
-    internal Dispatcher(string spoolDir, IEnumerable<string> allowedOwners, string shell, TimeSpan? commandLimit = null)
+    internal Dispatcher(string spoolDir, IEnumerable<string> allowedOwners, string shell, TimeSpan? commandLimit = null, long? logLimit = null)
     {
         _commandLimit = commandLimit ?? CommandLimit;
+        _logLimit = logLimit ?? LogLimit;
         _inbox = Path.Combine(spoolDir, "inbox");
         _staging = Path.Combine(spoolDir, "staging");
         _outbox = Path.Combine(spoolDir, "outbox");
@@ -219,11 +225,12 @@ internal sealed class Dispatcher
         try
         {
             string owner = OwnerOf(staged);
-            if (!_owners.Contains(owner)) throw new DispatchException(Strings.RequestRefused(owner));
+            if (!_owners.Contains(owner)) throw new DispatchException(Strings.RequestRefused(owner), $"its file belongs to {owner}, not to the authorized account");
 
             string command;
             try { command = ReadCommand(File.ReadAllText(staged, Encoding.UTF8)); }
-            catch (JsonException ex) { throw new DispatchException(Strings.RequestUnreadable(ex.Message)); }
+            // Logged by position only: the parser's message can quote the request's text.
+            catch (JsonException ex) { throw new DispatchException(Strings.RequestUnreadable(ex.Message), $"unreadable JSON (line {ex.LineNumber}, byte {ex.BytePositionInLine})"); }
 
             // Never the command itself: it can hold credentials or private administrative data.
             if (StopRequested(stopRequest))
@@ -241,9 +248,10 @@ internal sealed class Dispatcher
                     return limitReached = clock.Elapsed >= _commandLimit;
                 }, script);
                 success = !stopped && exitCode == 0;
-                Log(!stopped ? $"Request {id} finished (ExitCode: {exitCode})"
-                    : limitReached ? $"Request {id} stopped at the limit of {LimitText(_commandLimit)}"
-                    : $"Request {id} stopped at its caller's request");
+                string duration = DurationText(clock.Elapsed);
+                Log(!stopped ? $"Request {id} finished (ExitCode: {exitCode}) in {duration}"
+                    : limitReached ? $"Request {id} stopped at the limit of {LimitText(_commandLimit)} in {duration}"
+                    : $"Request {id} stopped at its caller's request in {duration}");
             }
             if (stopped && limitReached)
             {
@@ -263,7 +271,9 @@ internal sealed class Dispatcher
             success = false;
             exitCode = 1;
             error = ex is System.ComponentModel.Win32Exception ? Strings.ShellNotStarted(ex.Message) : ex.Message;
-            Log($"Request {id} failed ({ex.GetType().Name})", "ERROR");
+            // The cause stays in the log after the answer is removed: never the command, which none of these name.
+            Log(ex is DispatchException refused ? $"Request {id} refused: {refused.LogCause}"
+                : $"Request {id} failed ({ex.GetType().Name}) after {DurationText(DateTimeOffset.Now - started)}: {ex.Message}", "ERROR");
         }
         finally
         {
@@ -320,7 +330,7 @@ internal sealed class Dispatcher
         {
             return command;
         }
-        throw new DispatchException(Strings.RequestWithoutCommand);
+        throw new DispatchException(Strings.RequestWithoutCommand, "no command ('command' missing or empty)");
     }
 
     /// <summary>Runs the command in PowerShell (encoded, so quotes reach it unchanged) and returns its exit code and
@@ -436,11 +446,47 @@ internal sealed class Dispatcher
         }
     }
 
+    /// <summary>A duration as the log writes it: seconds, to the millisecond.</summary>
+    internal static string DurationText(TimeSpan duration) =>
+        Math.Max(0, duration.TotalSeconds).ToString("0.000", CultureInfo.InvariantCulture) + " s";
+
+    /// <summary>
+    /// Appends one line to <c>elevation.log</c>. Each writer opens it alone (dispatchers run in parallel): a busy log is
+    /// retried briefly instead of losing the line. Past <see cref="LogLimit"/> it is renamed <c>elevation.log.1</c> in
+    /// the same folder and a new one is started: both keep the rights the logs folder gives what it holds (inherited,
+    /// read-only for the authorized account), as a rename within a folder changes no right.
+    /// </summary>
     internal void Log(string message, string level = "INFO")
     {
-        string line = $"[{DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}] [{level}] {message}{Environment.NewLine}";
-        try { File.AppendAllText(_logFile, line, Utf8NoBom); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // the answer matters more than its log line
+        byte[] line = Utf8NoBom.GetBytes($"[{DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}] [{level}] {message}{Environment.NewLine}");
+        for (int attempt = 0; attempt < 40; attempt++)
+        {
+            try
+            {
+                bool rotated = false;
+                using (var log = new FileStream(_logFile, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read | FileShare.Delete))
+                {
+                    if (log.Length > 0 && log.Length + line.Length > _logLimit)
+                    {
+                        try
+                        {
+                            File.Move(_logFile, _logFile + ".1", overwrite: true);
+                            rotated = true;
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // kept whole: rotated by a later line
+                    }
+                    if (!rotated)
+                    {
+                        log.Seek(0, SeekOrigin.End);
+                        log.Write(line);
+                        return;
+                    }
+                }
+                attempt--; // the rotation is not a failed attempt: the line goes to the new log
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or DirectoryNotFoundException) { return; } // the answer matters more than its log line
+            catch (IOException) { Thread.Sleep(25); } // another dispatcher is writing
+        }
     }
 
     private static void TryDelete(string file)
@@ -449,8 +495,12 @@ internal sealed class Dispatcher
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    /// <summary>A request that is answered with an error instead of being run.</summary>
-    internal sealed class DispatchException(string message) : Exception(message);
+    /// <summary>A request that is answered with an error instead of being run: <paramref name="message"/> for its caller
+    /// (in SYSTEM's language), <paramref name="logCause"/> for <c>elevation.log</c> (English, never the command).</summary>
+    internal sealed class DispatchException(string message, string logCause) : Exception(message)
+    {
+        internal string LogCause { get; } = logCause;
+    }
 
     /// <summary>Collects a pipe's bytes as they arrive, so the output written so far can be taken even while a
     /// grandchild still holds the pipe open.</summary>

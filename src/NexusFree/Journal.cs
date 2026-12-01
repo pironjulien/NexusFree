@@ -36,8 +36,15 @@ public static partial class Journal
         if (name.Contains("claude")) return "claude";
         if (name.Contains("antigravity") || name.Contains("gemini") || name.Contains("jetski")) return "antigravity";
 
-        return "antigravity";
+        // Never counted as one of the three: another MCP client's calls would be read as Antigravity's.
+        return UnknownAgent;
     }
+
+    /// <summary>The journal's agent for a client that is none of the three AI apps.</summary>
+    public const string UnknownAgent = "unknown";
+
+    /// <summary>The journal's issue for an outcome not known yet (a wait that ran out, a command still running).</summary>
+    public const string Unknown = "~";
 
     public static string NormalizeAgent(string agent)
     {
@@ -46,7 +53,8 @@ public static partial class Journal
         {
             "claude" or "claude-code" or "claudecode" => "claude",
             "codex" or "chatgpt" => "codex",
-            _ => "antigravity"
+            "antigravity" or "gemini" or "jetski" => "antigravity",
+            _ => UnknownAgent
         };
     }
 
@@ -100,7 +108,9 @@ public static partial class Journal
         return debut.Length == 0 ? "error" : (debut.Length <= 80 ? debut : debut[..80]);
     }
 
-    public static void Write(string agent, string action, string? command, string? reqId, bool success, int exitCode, double ms, string? error = null)
+    /// <summary>One journal line. <paramref name="issue"/>, when given (<see cref="Unknown"/>), replaces the
+    /// <c>✓</c> / <c>✗</c> that <paramref name="success"/> gives.</summary>
+    public static void Write(string agent, string action, string? command, string? reqId, bool success, int exitCode, double ms, string? error = null, string? issue = null)
     {
         if (Environment.GetEnvironmentVariable("NEXUS_JOURNAL") is "0" or "off" or "false" or "no") return;
 
@@ -108,9 +118,9 @@ public static partial class Journal
         {
             var now = DateTimeOffset.UtcNow;
             string? app = action == "free" ? ExtractApp(command) : null;
-            string issue = success ? "✓" : "✗";
+            issue ??= success ? "✓" : "✗";
             // An empty error (a command that failed without writing to stderr) falls back to its exit code.
-            string? errClean = success ? null : CleanError(string.IsNullOrWhiteSpace(error) ? (exitCode != 0 ? $"exit code {exitCode}" : null) : error);
+            string? errClean = issue == "✓" ? null : CleanError(string.IsNullOrWhiteSpace(error) ? (exitCode != 0 ? $"exit code {exitCode}" : null) : error);
 
             var row = new JsonObject
             {

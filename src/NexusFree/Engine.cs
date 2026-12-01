@@ -65,7 +65,68 @@ public sealed class Engine
     /// <summary>Status JSON as people read it (console and MCP text, never HTML): accents and "+" kept, not escaped.</summary>
     internal static readonly JsonSerializerOptions ReadableJson = new() { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    public static JsonObject GetStatus()
+    /// <summary>How many lines of <c>elevation.log</c> <see cref="GetStatus"/> shows at most.</summary>
+    internal const int LogLinesShown = 30;
+
+    /// <summary>How much of the end of a log file is read: enough for <see cref="LogLinesShown"/> lines, and for a whole
+    /// rotated file (<see cref="Dispatcher.LogLimit"/>) when one request's lines are looked for.</summary>
+    private const int TailBytes = 64 * 1024;
+    private const long SearchBytes = 2 * Dispatcher.LogLimit;
+
+    /// <summary>The state of the bridge, with the last lines of <c>elevation.log</c>, or only those of request
+    /// <paramref name="requestId"/> (in the rotated log too).</summary>
+    public static JsonObject GetStatus(string? requestId = null)
+    {
+        JsonObject status = GetTaskStatus();
+        AddLog(status, LogFile, requestId);
+        return status;
+    }
+
+    /// <summary>Adds <c>logFile</c> and <c>logLines</c> (oldest first, <see cref="LogLinesShown"/> at most) to
+    /// <paramref name="status"/>, or <c>logError</c> when the log cannot be read. The log is read as the calling
+    /// account (read-only for the authorized account) and never holds a command, only ids, exit codes, durations
+    /// and causes.</summary>
+    internal static void AddLog(JsonObject status, string logFile, string? requestId)
+    {
+        status["logFile"] = logFile;
+        var lines = new JsonArray();
+        try
+        {
+            IEnumerable<string> found = requestId is null
+                ? ReadTail(logFile, TailBytes)
+                : ReadTail(logFile + ".1", SearchBytes).Concat(ReadTail(logFile, SearchBytes)).Where(line => line.Contains(requestId, StringComparison.Ordinal));
+            foreach (string line in found.TakeLast(LogLinesShown)) lines.Add((JsonNode)line);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            status["logError"] = ex.Message;
+        }
+        status["logLines"] = lines;
+    }
+
+    /// <summary>The complete lines of the last <paramref name="bytes"/> of <paramref name="file"/> (none when it does not
+    /// exist). Shared for writing and deleting: reading never blocks a dispatcher writing or rotating the log.</summary>
+    private static List<string> ReadTail(string file, long bytes)
+    {
+        var lines = new List<string>();
+        FileStream stream;
+        try { stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return lines; }
+        using (stream)
+        {
+            bool cut = stream.Length > bytes;
+            if (cut) stream.Seek(-bytes, SeekOrigin.End);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            if (cut) reader.ReadLine(); // the first line read may be the end of a line cut in two
+            while (reader.ReadLine() is { } line)
+            {
+                if (line.Length > 0) lines.Add(line);
+            }
+        }
+        return lines;
+    }
+
+    private static JsonObject GetTaskStatus()
     {
         bool inboxReady = Directory.Exists(InboxDir);
         bool taskFound = false;

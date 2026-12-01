@@ -12,9 +12,9 @@ namespace NexusFree;
 public sealed class McpServer
 {
     public const string ServerName = "nexus-free";
-    public const string ServerVersion = "1.6.2";
+    public const string ServerVersion = "1.6.3";
     public static string? ConfiguredAgent { get; set; }
-    public static string CurrentAgent { get; set; } = "antigravity";
+    public static string CurrentAgent { get; set; } = Journal.UnknownAgent;
     private static readonly HashSet<string> Protocols = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
     public static async Task RunStdioAsync(CancellationToken ct = default)
@@ -121,6 +121,39 @@ public sealed class McpServer
         _ => (Strings.InvalidRequestId, true),
     };
 
+    /// <summary>The journal's <c>erreur</c> for a wait that ran out, and for a request still running or waiting.</summary>
+    internal const string TimedOutCause = "délai dépassé", RunningCause = "en cours", QueuedCause = "en attente";
+
+    /// <summary>The journal line of a <c>free</c> call. A wait that ran out is <c>~</c>, not a failure: the command keeps
+    /// running, and its outcome is journaled when <c>free_result</c> reads it (same <c>appel</c>, the request id).</summary>
+    internal static void JournalFree(string command, CommandResult res, double ms)
+    {
+        if (res.WaitTimedOut) Journal.Write(CurrentAgent, "free", command, res.Id, false, res.ExitCode, ms, TimedOutCause, Journal.Unknown);
+        else Journal.Write(CurrentAgent, "free", command, res.Id, res.Success, res.ExitCode, ms, res.Error);
+    }
+
+    /// <summary>The journal line of a <c>free_result</c> call: the outcome it read for the command (<c>✓</c> or <c>✗</c>
+    /// with its cause), <c>~</c> while it still runs or waits, <c>✗</c> for an unknown or invalid id.</summary>
+    internal static void JournalResult(string requestId, RequestStatus status, string text, double ms)
+    {
+        string? appel = status.State == RequestState.Invalid ? null : requestId;
+        switch (status.State)
+        {
+            case RequestState.Done:
+                Journal.Write(CurrentAgent, "free_result", null, appel, status.Result!.Success, status.Result.ExitCode, ms, status.Result.Error);
+                break;
+            case RequestState.Running:
+                Journal.Write(CurrentAgent, "free_result", null, appel, false, 0, ms, RunningCause, Journal.Unknown);
+                break;
+            case RequestState.Queued:
+                Journal.Write(CurrentAgent, "free_result", null, appel, false, 0, ms, QueuedCause, Journal.Unknown);
+                break;
+            default:
+                Journal.Write(CurrentAgent, "free_result", null, appel, false, 1, ms, text);
+                break;
+        }
+    }
+
     public static async Task<JsonObject?> HandleRequestAsync(JsonObject req, CancellationToken ct)
     {
         string? method = req["method"]?.GetValue<string>();
@@ -201,7 +234,7 @@ public sealed class McpServer
                     isError = !res.Success;
                     resultText = FormatResult(res);
 
-                    Journal.Write(CurrentAgent, "free", command, res.Id, res.Success, res.ExitCode, sw.Elapsed.TotalMilliseconds, res.Error);
+                    JournalFree(command, res, sw.Elapsed.TotalMilliseconds);
                 }
                 else if (toolName == "free_result")
                 {
@@ -209,18 +242,27 @@ public sealed class McpServer
                     var status = Engine.ReadResult(requestId);
                     sw.Stop();
                     (resultText, isError) = FormatStatus(requestId, status);
-                    // Reading is the action journaled: its own success, never the command's (journaled by its free call).
-                    Journal.Write(CurrentAgent, "free_result", null, status.State == RequestState.Invalid ? null : requestId, !isError || status.State == RequestState.Done,
-                        status.State is RequestState.Unknown or RequestState.Invalid ? 1 : 0, sw.Elapsed.TotalMilliseconds,
-                        status.State is RequestState.Unknown or RequestState.Invalid ? resultText : null);
+                    JournalResult(requestId, status, resultText, sw.Elapsed.TotalMilliseconds);
                 }
                 else if (toolName == "free_status")
                 {
-                    var status = Engine.GetStatus();
-                    sw.Stop();
-                    resultText = status.ToJsonString(Engine.ReadableJson);
-                    bool installed = status["installed"]?.GetValue<bool>() ?? false;
-                    Journal.Write(CurrentAgent, "free_status", null, null, installed, installed ? 0 : 1, sw.Elapsed.TotalMilliseconds, null);
+                    string? requestId = args["id"]?.GetValue<string>()?.Trim();
+                    if (string.IsNullOrEmpty(requestId)) requestId = null;
+                    if (requestId is not null && !Engine.IsRequestId(requestId))
+                    {
+                        sw.Stop();
+                        isError = true;
+                        resultText = Strings.InvalidRequestId;
+                        Journal.Write(CurrentAgent, "free_status", null, null, false, 1, sw.Elapsed.TotalMilliseconds, resultText);
+                    }
+                    else
+                    {
+                        var status = Engine.GetStatus(requestId);
+                        sw.Stop();
+                        resultText = status.ToJsonString(Engine.ReadableJson);
+                        bool installed = status["installed"]?.GetValue<bool>() ?? false;
+                        Journal.Write(CurrentAgent, "free_status", null, requestId, installed, installed ? 0 : 1, sw.Elapsed.TotalMilliseconds, null);
+                    }
                 }
                 else
                 {
@@ -318,7 +360,14 @@ public sealed class McpServer
                 ["inputSchema"] = new JsonObject
                 {
                     ["type"] = "object",
-                    ["properties"] = new JsonObject()
+                    ["properties"] = new JsonObject
+                    {
+                        ["id"] = new JsonObject
+                        {
+                            ["type"] = "string",
+                            ["description"] = Strings.StatusIdDescription
+                        }
+                    }
                 }
             });
     }

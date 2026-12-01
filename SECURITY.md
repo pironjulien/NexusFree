@@ -21,8 +21,11 @@ public issue. Include your Windows version, the account types involved and the s
 - **Stopping and reading back:** a stop request is a file in the same inbox, accepted under the same ownership check
   as a request, and can only end the command of the request it names. `free_result` runs nothing and asks nothing of
   the `SYSTEM` side: it reads the outbox as the calling account, by an id that can only name a file of the spool.
-- **Logs:** every request is recorded in `%ProgramData%\NexusFree\logs\elevation.log` by its id and exit code, never its
-  command; the AI app's own transcript keeps the command, so do not pass secrets on the command line.
+- **Logs:** every request is recorded in `%ProgramData%\NexusFree\logs\elevation.log` by its id, exit code, duration
+  and the cause of a refusal (the request file's owner SID), never its command; it is renamed `elevation.log.1` at
+  1 MB within the same folder, so both files keep that folder's rights (read-only for the authorized account).
+  `free_status` reads it as the calling account. The AI app's own transcript keeps the command, so do not pass
+  secrets on the command line.
 - **Updates:** `install.ps1 -Apply` runs `NexusFree.exe --setup-system` through an installed NexusFree, which replaces the dispatcher (`%ProgramFiles%\NexusFree\NexusFree.exe`) under `SYSTEM`; run it
   only from a copy you trust (a release whose files match its `SHA256SUMS.txt` and build attestation, or the
   repository).

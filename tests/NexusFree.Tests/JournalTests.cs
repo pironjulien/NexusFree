@@ -14,12 +14,24 @@ public class JournalTests
     [InlineData("Claude Code", "claude")]
     [InlineData("claude-desktop", "claude")]
     [InlineData("codex-cli", "codex")]
-    [InlineData(null, "antigravity")]
+    [InlineData(null, "unknown")]
+    [InlineData("some-other-mcp-client", "unknown")]
     public void IdentifyAgent_RecognizesAgents(string? client, string expected)
     {
         McpServer.ConfiguredAgent = null;
         var identified = Journal.IdentifyAgent(client);
         Assert.Equal(expected, identified);
+    }
+
+    /// <summary>--agent with any other name was counted as Antigravity.</summary>
+    [Theory]
+    [InlineData("Claude", "claude")]
+    [InlineData("chatgpt", "codex")]
+    [InlineData("gemini", "antigravity")]
+    [InlineData("cursor", "unknown")]
+    public void NormalizeAgent_CountsOnlyTheThreeApps(string agent, string expected)
+    {
+        Assert.Equal(expected, Journal.NormalizeAgent(agent));
     }
 
     [Theory]

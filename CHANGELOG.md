@@ -5,6 +5,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-01
+
+### Added
+- `free_status` shows the last 30 lines of the `SYSTEM` log (`logs\elevation.log`), or with its new optional `id` only
+  that request's lines, the previous log included. Nothing read that log before, so an AI could not see why the
+  `SYSTEM` side refused or failed a request. It is read as the calling account and never holds a command.
+- `elevation.log` gives each request's duration.
+
+### Changed
+- `elevation.log` is renamed `elevation.log.1` at 1 MB (one previous file kept) instead of growing without limit. The
+  rename stays in the logs folder, so both files keep its rights (read-only for the authorized account). Parallel
+  dispatchers no longer lose a line when two write at once.
+- A client that is not Claude, Codex or Antigravity (and an `--agent` with another name) is journaled as `unknown`
+  instead of being counted as Antigravity.
+
+### Fixed
+- The cause of a refused request is written to `elevation.log`: the request file's owner SID, the position of
+  unreadable JSON or a missing command (never the request's text). The log only said `failed (DispatchException)`,
+  and the cause was lost with the answer after 24 hours.
+- A `free` wait that times out is journaled `~` (`délai dépassé`) instead of a failure with exit code 124: the command
+  keeps running. The `free_result` call that reads its end now journals the command's real outcome (`✓`, or `✗` with
+  its cause), and `~` while it still runs or waits.
+
 ### Removed
 - CI: the zizmor workflow audit. CodeQL (language `actions`) and OpenSSF Scorecard already audit the workflows.
 
@@ -300,7 +323,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.2...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.3...HEAD
+[1.6.3]: https://github.com/pironjulien/NexusFree/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/pironjulien/NexusFree/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/pironjulien/NexusFree/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/pironjulien/NexusFree/compare/v1.5.0...v1.6.0

@@ -41,5 +41,21 @@ Reads the result of a `free` request whose wait timed out. Runs nothing.
 * Returns: the exit code and output once the command has ended (kept 24 hours, readable again), or its state: still
   running, waiting for the SYSTEM task, or unknown.
 
-### `free_status()`
-Checks the health of the SYSTEM bridge: the scheduled task's state and last run, and the communication spool.
+### `free_status(id=None)`
+Checks the health of the SYSTEM bridge: the scheduled task's state and last run, and the communication spool. Runs
+nothing.
+* `id` (optional): a request id (`req-...`); only that request's lines of the SYSTEM log are shown.
+* Returns: the state, with `logLines`, the last 30 lines of `%ProgramData%\NexusFree\logs\elevation.log` (or those of
+  `id`, the previous log `elevation.log.1` included).
+
+## Logs: finding a failure
+
+- `elevation.log` (written by the `SYSTEM` side, rotated at 1 MB into `elevation.log.1`, readable by the authorized
+  account): one line per step of a request, by its id: `Running request`, `finished (ExitCode: N) in S s`, `stopped`,
+  `refused:` with its cause (the file's owner SID, unreadable JSON, no command) and `failed` with the exception. Never
+  the command. Read it with `free_status(id)` when `free` or `free_result` returns an error you cannot explain.
+- The shared journal `%USERPROFILE%\.nexus\journal\free\<agent>\<YYYY-MM>.jsonl`: one line per tool call, `appel` =
+  the request id. `issue` is `✓` or `✗` (with a short `erreur`), `~` for a wait that timed out (`délai dépassé`: the
+  command keeps running) and for a `free_result` that found it still running or waiting; the `free_result` line that
+  reads the end carries the command's real outcome. A client that is not Claude, Codex or Antigravity is journaled
+  under `unknown`.

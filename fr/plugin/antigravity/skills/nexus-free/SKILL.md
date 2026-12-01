@@ -41,5 +41,23 @@ Relit le résultat d'une requête `free` dont l'attente a expiré. N'exécute ri
 * Retour : code de sortie et sortie une fois la commande terminée (conservés 24 heures, relisibles), sinon son
   état : encore en cours, en attente de la tâche SYSTEM, ou inconnue.
 
-### `free_status()`
+### `free_status(id=None)`
 Vérifie la santé du pont SYSTEM : l'état et la dernière exécution de la tâche planifiée, et le sas de communication.
+N'exécute rien.
+* `id` (optionnel) : un identifiant de requête (`req-...`) ; seules les lignes de cette requête dans le journal
+  SYSTEM sont montrées.
+* Retour : l'état, avec `logLines`, les 30 dernières lignes de `%ProgramData%\NexusFree\logs\elevation.log` (ou celles
+  de `id`, journal précédent `elevation.log.1` compris).
+
+## Journaux : trouver un raté
+
+- `elevation.log` (écrit par le côté `SYSTEM`, renommé en `elevation.log.1` à 1 Mo, lisible par le compte autorisé) :
+  une ligne par étape d'une requête, par son identifiant : `Running request`, `finished (ExitCode: N) in S s`,
+  `stopped`, `refused:` avec sa cause (SID du propriétaire du fichier, JSON illisible, pas de commande) et `failed`
+  avec l'exception. Jamais la commande. Le lire avec `free_status(id)` quand `free` ou `free_result` renvoie une
+  erreur inexpliquée.
+- Le journal commun `%USERPROFILE%\.nexus\journal\free\<agent>\<AAAA-MM>.jsonl` : une ligne par appel d'outil,
+  `appel` = l'identifiant de requête. `issue` vaut `✓` ou `✗` (avec une `erreur` courte), `~` pour une attente expirée
+  (`délai dépassé` : la commande continue) et pour un `free_result` qui la trouve encore en cours ou en attente ; la
+  ligne `free_result` qui lit la fin porte l'issue réelle de la commande. Un client autre que Claude, Codex ou
+  Antigravity est journalisé sous `unknown`.
