@@ -50,7 +50,7 @@ after a single elevation at install time.
 
 - `free(command, timeout_seconds=600)`: runs a PowerShell command line under `SYSTEM` and returns its exit code and
   output (stdout, then stderr). Cancelling the call stops the command and the processes it started; a wait that times
-  out leaves it running.
+  out leaves it running, 24 hours at most.
 - `free_result(id)`: after a wait that timed out, the result of that request by its id (kept 24 hours), or its state
   while it still runs. Runs nothing.
 - `free_status()`: whether the `SYSTEM` task and the spool are installed.
@@ -122,7 +122,7 @@ flowchart LR
   elevated setup) and `--dispatch` (the SYSTEM side).
 - **Dispatcher** (`NexusFree.exe --dispatch`, the same engine copied to `%ProgramFiles%\NexusFree`): the scheduled task's
   only action, under `SYSTEM`. It moves each request out of the inbox, checks that its file belongs to the authorized
-  account, runs it, and writes the answer to the outbox (a temporary file renamed once complete). Every request is logged in `logs\elevation.log` (its id and exit code, never the command); the engine removes answers nobody collected after 24 hours. While a command runs, the dispatcher watches the inbox for its caller's stop request (`<id>.cancel`, checked like a request) and then ends the command's whole process tree (a Windows job object).
+  account, runs it, and writes the answer to the outbox (a temporary file renamed once complete). Every request is logged in `logs\elevation.log` (its id and exit code, never the command); the engine removes answers nobody collected after 24 hours. While a command runs, the dispatcher watches the inbox for its caller's stop request (`<id>.cancel`, checked like a request) and then ends the command's whole process tree (a Windows job object). A command still running after 24 hours is ended the same way and answered as such (exit code 137); a command too long for a command line runs from a script written to `staging`.
 
 <details>
 <summary><b>Access rights</b> (set by <code>NexusFree.exe --setup-system</code>, by SID so any Windows language works)</summary>

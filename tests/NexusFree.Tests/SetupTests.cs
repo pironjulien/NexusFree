@@ -29,7 +29,8 @@ public sealed class SetupTests : IDisposable
         Assert.Contains("<UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel>", xml, StringComparison.Ordinal);
         Assert.Contains("<Triggers />", xml, StringComparison.Ordinal);
         Assert.Contains("<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>", xml, StringComparison.Ordinal);
-        Assert.Contains("<ExecutionTimeLimit>PT30M</ExecutionTimeLimit>", xml, StringComparison.Ordinal);
+        // No limit of the task's own: it ended the dispatcher without an answer; the dispatcher keeps the limit itself.
+        Assert.Contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", xml, StringComparison.Ordinal);
         Assert.Contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>", xml, StringComparison.Ordinal);
     }
 
@@ -228,6 +229,7 @@ public sealed class SetupTests : IDisposable
             Assert.Contains("<Arguments>--dispatch</Arguments>", xml, StringComparison.Ordinal);
             Assert.Contains("<UserId>S-1-5-18</UserId>", xml, StringComparison.Ordinal);
             Assert.Contains("<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>", xml, StringComparison.Ordinal);
+            Assert.Contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", xml, StringComparison.Ordinal);
             Assert.True(SystemTask.Query(task).Found);
 
             // Allow entries only, merged by account (Task Scheduler adds its own read entry for SYSTEM).

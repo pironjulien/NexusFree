@@ -168,7 +168,9 @@ internal static class SystemSetup
 
     /// <summary>
     /// The SYSTEM task: no trigger (started on demand by the authorized account), highest run level, on battery too,
-    /// 30 minutes at most per run, instances in parallel (each takes its own requests from the inbox), running
+    /// no time limit of its own (PT0S: the dispatcher ends a command at <see cref="Dispatcher.CommandLimit"/> and
+    /// answers it; the task's former 30 minutes ended the dispatcher without an answer), instances in parallel (each
+    /// takes its own requests from the inbox), running
     /// <paramref name="engine"/> <c>--dispatch</c>.
     /// </summary>
     internal static string TaskXml(string engine) =>
@@ -176,7 +178,7 @@ internal static class SystemSetup
         $"<RegistrationInfo><Description>{SecurityElement.Escape(Description)}</Description></RegistrationInfo>" +
         $"<Principals><Principal id=\"Author\"><UserId>{System.Value}</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>" +
         "<Settings><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>" +
-        "<ExecutionTimeLimit>PT30M</ExecutionTimeLimit><MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>" +
+        "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>" +
         "<IdleSettings><Duration>PT10M</Duration><WaitTimeout>PT1H</WaitTimeout><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>" +
         "<UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine></Settings>" +
         "<Triggers />" +

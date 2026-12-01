@@ -123,6 +123,45 @@ public sealed class StopAndResultTests : IDisposable
         finally { EndLeftover(child); }
     }
 
+    /// <summary>The dispatcher keeps the time limit itself and answers: the SYSTEM task's own limit ended it without an
+    /// answer, so the caller never learned what became of a long command.</summary>
+    [Fact]
+    public async Task Command_Still_Running_At_The_Limit_Is_Ended_And_Answered_As_Such()
+    {
+        string id = Engine.NewRequestId();
+        string request = Request(id, "'before the limit'; " + LongCommandWithChild());
+        var dispatcher = new Dispatcher(_spool, [Dispatcher.OwnerOf(request)], Dispatcher.FindPowerShell(), TimeSpan.FromSeconds(8));
+        Task<int> run = dispatcher.RunAsync();
+        int child = await ChildStartedAsync();
+        try
+        {
+            Assert.Equal(0, await run.WaitAsync(TimeSpan.FromSeconds(40), Token));
+
+            Assert.True(await ExitedAsync(child), "The child process of the command ended at the limit is still running.");
+            var answer = Assert.IsType<JsonObject>(JsonNode.Parse(File.ReadAllText(Path.Combine(Outbox, id + ".json"), Encoding.UTF8)));
+            Assert.True(answer["limitReached"]?.GetValue<bool>());
+            Assert.Null(answer["stopped"]); // not its caller's doing
+            Assert.False(answer["success"]?.GetValue<bool>());
+            Assert.Equal(Dispatcher.LimitExitCode, answer["exitCode"]?.GetValue<int>());
+            Assert.Contains("before the limit", answer["output"]?.ToString() ?? "", StringComparison.Ordinal);
+            Assert.Contains("8 s", answer["error"]?.ToString() ?? "", StringComparison.Ordinal);
+            Assert.Empty(Directory.GetFiles(Path.Combine(_spool, "staging")));
+            string log = File.ReadAllText(Path.Combine(_spool, "logs", "elevation.log"), Encoding.UTF8);
+            Assert.Contains($"Request {id} stopped at the limit of 8 s", log, StringComparison.Ordinal);
+
+            var status = Engine.ReadResult(Inbox, Outbox, id);
+            Assert.Equal(RequestState.Done, status.State);
+            Assert.False(status.Result!.Success);
+            Assert.False(status.Result.Stopped);
+            Assert.Equal(Strings.LimitReached("24 h"), status.Result.Error); // said in the reader's language
+        }
+        finally { EndLeftover(child); }
+    }
+
+    [Fact]
+    public void Installed_Dispatcher_Lets_A_Command_Run_As_Long_As_Its_Result_Is_Kept() =>
+        Assert.Equal(Engine.AnswerLifetime, Dispatcher.CommandLimit);
+
     [Fact]
     public async Task Cancelling_The_Callers_Wait_Stops_The_Command_And_Says_So()
     {

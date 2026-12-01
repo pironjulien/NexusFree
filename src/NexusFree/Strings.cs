@@ -25,8 +25,8 @@ internal static class Strings
         "La commande shell ou PowerShell à exécuter avec élévation SYSTEM.");
 
     internal static string TimeoutDescription => T(
-        "Longest wait in seconds (default: 600). When it runs out the command keeps running: free_result reads its result later.",
-        "Délai maximal d'attente en secondes (par défaut : 600). Une fois dépassé, la commande continue : free_result relit son résultat plus tard.");
+        "Longest wait in seconds (default: 600). When it runs out the command keeps running (24 hours at most): free_result reads its result later.",
+        "Délai maximal d'attente en secondes (par défaut : 600). Une fois dépassé, la commande continue (24 heures au plus) : free_result relit son résultat plus tard.");
 
     internal static string ResultDescription => T(
         "Reads by its id the result of a free request whose wait timed out: the exit code and output once the command has ended (kept 24 hours), otherwise its state (still running, waiting, unknown). Runs nothing.",
@@ -55,6 +55,10 @@ internal static class Strings
     internal static string Stopped => T(
         "Stopped at the caller's request before it ended: the command and the processes it started were ended. What it had already done is not undone.",
         "Arrêtée à la demande de l'appelant avant la fin : la commande et les processus qu'elle avait lancés ont été arrêtés. Ce qu'elle avait déjà fait n'est pas annulé.");
+
+    internal static string LimitReached(string limit) => T(
+        $"Ended by NexusFree: still running after {limit}, the longest a command may run. The command and the processes it started were ended. What it had already done is not undone.",
+        $"Arrêtée par NexusFree : encore en cours après {limit}, la durée maximale d'une commande. La commande et les processus qu'elle avait lancés ont été arrêtés. Ce qu'elle avait déjà fait n'est pas annulé.");
 
     internal static string StoppedBeforeStart => T(
         "Stopped at the caller's request before it started: nothing ran.",

@@ -5,6 +5,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.2] - 2026-12-01
+
+### Fixed
+- A long command is no longer cut off without an answer. The `SYSTEM` task was limited to 30 minutes: past that,
+  Windows ended it with the command, nothing was answered and `free_result` could only say the request was unknown,
+  although a wait that times out is meant to leave the command running. The task has no limit of its own any more;
+  NexusFree ends a command that is still running after 24 hours (as long as a result is kept) and answers it as such:
+  exit code 137, the output written until then, and `stopped at the limit` in `logs\elevation.log`.
+- A command longer than about 12,000 characters runs. It did not fit on a Windows command line once encoded and
+  failed with "PowerShell could not be started"; it is now run from a script written to `staging` (`SYSTEM` and
+  Administrators only), with the same output and exit code, and removed afterwards.
+- What an interrupted run (a shutdown while a command ran) left in `staging`, a request with its command's text, is
+  removed by the next run instead of staying there.
+
 ## [1.6.1] - 2026-11-30
 
 ### Security
@@ -283,7 +297,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.2...HEAD
+[1.6.2]: https://github.com/pironjulien/NexusFree/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/pironjulien/NexusFree/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/pironjulien/NexusFree/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/pironjulien/NexusFree/compare/v1.4.2...v1.5.0

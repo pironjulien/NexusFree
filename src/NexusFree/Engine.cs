@@ -282,7 +282,9 @@ public sealed class Engine
             ExitCode = node["exitCode"]?.GetValue<int>() ?? 0,
             Output = node["output"]?.ToString() ?? "",
             // Said in the reader's language: the dispatcher writes in SYSTEM's.
-            Error = stopped ? Strings.Stopped : node["error"]?.ToString() ?? "",
+            Error = stopped ? Strings.Stopped
+                : node["limitReached"]?.GetValue<bool>() == true ? Strings.LimitReached(Dispatcher.LimitText(Dispatcher.CommandLimit))
+                : node["error"]?.ToString() ?? "",
             Started = node["started"]?.ToString() ?? "",
             Finished = node["finished"]?.ToString() ?? "",
             Stopped = stopped,

@@ -31,12 +31,25 @@ internal sealed class Dispatcher
 
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
+    /// <summary>The longest a command may run. The SYSTEM task itself has no time limit any more (its 30 minutes ended
+    /// the dispatcher without an answer): the dispatcher ends a command that is still running after this time, and
+    /// answers it as such. A result is kept as long (<see cref="Engine.AnswerLifetime"/>).</summary>
+    internal static readonly TimeSpan CommandLimit = TimeSpan.FromHours(24);
+
+    /// <summary>The exit code of a command ended at <see cref="CommandLimit"/> (128 + 9, as a killed process reports).</summary>
+    internal const int LimitExitCode = 137;
+
+    /// <summary>The longest command line Windows starts a process with.</summary>
+    internal const int CommandLineLimit = 32767;
+
     private readonly string _inbox, _staging, _outbox, _logs, _logFile;
     private readonly HashSet<string> _owners;
     private readonly string _shell;
+    private readonly TimeSpan _commandLimit;
 
-    internal Dispatcher(string spoolDir, IEnumerable<string> allowedOwners, string shell)
+    internal Dispatcher(string spoolDir, IEnumerable<string> allowedOwners, string shell, TimeSpan? commandLimit = null)
     {
+        _commandLimit = commandLimit ?? CommandLimit;
         _inbox = Path.Combine(spoolDir, "inbox");
         _staging = Path.Combine(spoolDir, "staging");
         _outbox = Path.Combine(spoolDir, "outbox");
@@ -137,6 +150,7 @@ internal sealed class Dispatcher
     internal async Task<int> RunAsync()
     {
         if (!SpoolReady()) return 1;
+        RemoveOrphans();
         string[] pending;
         try { pending = Directory.GetFiles(_inbox, "*.json"); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -151,6 +165,30 @@ internal sealed class Dispatcher
             await HandleAsync(request);
         }
         return 0;
+    }
+
+    /// <summary>Removes from staging what a dispatcher ended before its answer (a shutdown) left there: a request, or
+    /// its script, holds a command's text and nobody would ever remove it. A file is an orphan when no dispatcher holds
+    /// the running marker of its request.</summary>
+    internal int RemoveOrphans()
+    {
+        int removed = 0;
+        string[] staged;
+        try { staged = Directory.GetFiles(_staging); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
+        foreach (string file in staged)
+        {
+            string id = Path.GetFileNameWithoutExtension(file);
+            if (Engine.RunningSince(Path.Combine(_outbox, id + Engine.RunningExtension)) is not null) continue;
+            try
+            {
+                File.Delete(file);
+                removed++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        if (removed > 0) Log($"Removed {removed} file(s) left in staging by an interrupted run");
+        return removed;
     }
 
     private async Task HandleAsync(string request)
@@ -174,7 +212,8 @@ internal sealed class Dispatcher
         }
 
         DateTimeOffset started = DateTimeOffset.Now;
-        bool success = false, stopped = false;
+        bool success = false, stopped = false, limitReached = false;
+        string script = Path.Combine(_staging, id + ".ps1");
         int exitCode = 1;
         string output = "", error = "";
         try
@@ -195,15 +234,29 @@ internal sealed class Dispatcher
             else
             {
                 Log($"Running request {id}");
-                (exitCode, output, stopped) = await RunCommandAsync(command, () => StopRequested(stopRequest));
+                var clock = Stopwatch.StartNew();
+                (exitCode, output, stopped) = await RunCommandAsync(command, () =>
+                {
+                    if (StopRequested(stopRequest)) return true;
+                    return limitReached = clock.Elapsed >= _commandLimit;
+                }, script);
                 success = !stopped && exitCode == 0;
-                Log(stopped ? $"Request {id} stopped at its caller's request" : $"Request {id} finished (ExitCode: {exitCode})");
+                Log(!stopped ? $"Request {id} finished (ExitCode: {exitCode})"
+                    : limitReached ? $"Request {id} stopped at the limit of {LimitText(_commandLimit)}"
+                    : $"Request {id} stopped at its caller's request");
             }
-            if (stopped)
+            if (stopped && limitReached)
+            {
+                stopped = false; // not its caller's doing
+                exitCode = LimitExitCode;
+                error = Strings.LimitReached(LimitText(_commandLimit));
+            }
+            else if (stopped)
             {
                 exitCode = Engine.CancelledExitCode;
                 error = Strings.Stopped;
             }
+            else limitReached = false; // it ended by itself as the limit came
         }
         catch (Exception ex) when (ex is DispatchException or IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
@@ -214,8 +267,9 @@ internal sealed class Dispatcher
         }
         finally
         {
-            WriteAnswer(id, success, exitCode, output, error, started, DateTimeOffset.Now, stopped);
+            WriteAnswer(id, success, exitCode, output, error, started, DateTimeOffset.Now, stopped, limitReached);
             TryDelete(staged);
+            TryDelete(script);
             TryDelete(stopRequest);
         }
     }
@@ -272,8 +326,18 @@ internal sealed class Dispatcher
     /// <summary>Runs the command in PowerShell (encoded, so quotes reach it unchanged) and returns its exit code and
     /// its output, standard output then standard error. When <paramref name="stopRequested"/> turns true while it runs,
     /// its whole process tree is ended and what it wrote until then is returned, marked as stopped.</summary>
-    internal async Task<(int ExitCode, string Output, bool Stopped)> RunCommandAsync(string command, Func<bool>? stopRequested = null)
+    internal async Task<(int ExitCode, string Output, bool Stopped)> RunCommandAsync(string command, Func<bool>? stopRequested = null, string? scriptFile = null)
     {
+        string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(Prelude + command));
+        // A command too long for a command line (about 12,000 characters once encoded) is written to scriptFile, in
+        // staging (SYSTEM and Administrators only), and run from there in the same way: same scope, same exit code.
+        if (scriptFile is not null && encoded.Length + _shell.Length + 128 > CommandLineLimit)
+        {
+            File.WriteAllText(scriptFile, command, Utf8NoBom);
+            string literal = scriptFile.Replace("'", "''", StringComparison.Ordinal);
+            encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(Prelude + $"Invoke-Expression ([IO.File]::ReadAllText('{literal}', [Text.Encoding]::UTF8))"));
+        }
+
         var start = new ProcessStartInfo(_shell)
         {
             UseShellExecute = false,
@@ -282,7 +346,7 @@ internal sealed class Dispatcher
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        foreach (string argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(Prelude + command)) })
+        foreach (string argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded })
         {
             start.ArgumentList.Add(argument);
         }
@@ -340,7 +404,11 @@ internal sealed class Dispatcher
 
     /// <summary>The answer under a temporary name, then renamed in the same folder (atomic on one volume): the client
     /// watches only <c>&lt;id&gt;.json</c>, so it never reads a half-written answer.</summary>
-    internal void WriteAnswer(string id, bool success, int exitCode, string output, string error, DateTimeOffset started, DateTimeOffset finished, bool stopped = false)
+    internal static string LimitText(TimeSpan limit) => limit.TotalHours >= 1
+        ? limit.TotalHours.ToString("0.#", CultureInfo.InvariantCulture) + " h"
+        : limit.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture) + " s";
+
+    internal void WriteAnswer(string id, bool success, int exitCode, string output, string error, DateTimeOffset started, DateTimeOffset finished, bool stopped = false, bool limitReached = false)
     {
         var answer = new JsonObject
         {
@@ -353,6 +421,7 @@ internal sealed class Dispatcher
             ["finished"] = finished.ToString("o", CultureInfo.InvariantCulture),
         };
         if (stopped) answer["stopped"] = true;
+        if (limitReached) answer["limitReached"] = true;
         string final = Path.Combine(_outbox, id + ".json");
         string temporary = final + ".tmp";
         try

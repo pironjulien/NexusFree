@@ -78,6 +78,45 @@ public sealed class DispatcherTests : IDisposable
         Assert.Equal("fine", answer["output"]?.ToString().Trim());
     }
 
+    /// <summary>A command longer than a Windows command line holds once encoded (it failed with "PowerShell could not be
+    /// started") runs from a script in staging, with the same output and exit code, and leaves nothing there.</summary>
+    [Fact]
+    public async Task Command_Longer_Than_A_Command_Line_Runs_All_The_Same()
+    {
+        string command = $"$x = '{new string('a', 40_000)}'; \"été $($x.Length)\"; exit 7";
+        string request = Request("req-long", RequestJson(command));
+        Assert.Equal(0, await For(Dispatcher.OwnerOf(request)).RunAsync());
+
+        var answer = Answer("req-long");
+        Assert.Equal("", answer["error"]?.ToString());
+        Assert.Equal(7, answer["exitCode"]?.GetValue<int>());
+        Assert.Equal("été 40000", answer["output"]?.ToString().Trim());
+        Assert.Empty(Directory.GetFiles(Folder("staging")));
+    }
+
+    /// <summary>What a dispatcher ended before its answer left in staging (a command's text) is removed by the next run;
+    /// what a live dispatcher is working on stays.</summary>
+    [Fact]
+    public async Task Staging_Left_By_An_Interrupted_Run_Is_Removed()
+    {
+        string deadRequest = Path.Combine(Folder("staging"), "req-dead.json");
+        string deadScript = Path.Combine(Folder("staging"), "req-dead.ps1");
+        string live = Path.Combine(Folder("staging"), "req-live.json");
+        foreach (string file in new[] { deadRequest, deadScript, live }) File.WriteAllText(file, RequestJson("'secret'"));
+        string staleMarker = Path.Combine(Folder("outbox"), "req-dead" + Engine.RunningExtension);
+        File.WriteAllBytes(staleMarker, []);
+
+        using (new FileStream(Path.Combine(Folder("outbox"), "req-live" + Engine.RunningExtension), FileMode.Create, FileAccess.Write, FileShare.Read, 1, FileOptions.DeleteOnClose))
+        {
+            Assert.Equal(0, await For(Stranger).RunAsync());
+        }
+
+        Assert.False(File.Exists(deadRequest));
+        Assert.False(File.Exists(deadScript));
+        Assert.True(File.Exists(live));
+        Assert.Empty(Directory.GetFiles(Folder("outbox"))); // nothing was run or answered
+    }
+
     [Fact]
     public async Task Request_Of_Another_Owner_Is_Refused_Without_Running()
     {
