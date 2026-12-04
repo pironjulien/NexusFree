@@ -63,6 +63,29 @@ public sealed class PruneAndLanguageTests : IDisposable
         }
     }
 
+    /// <summary>The command runs in PowerShell 7, never cmd: its description says how to call a program, that &amp; is
+    /// not a cmd chain, to avoid nested -Command strings, and to run a UTF-8 script with pwsh -File.</summary>
+    [Theory]
+    [InlineData("en-US", "PowerShell 7", "background job", "-File", "powershell.exe 5.1")]
+    [InlineData("fr-FR", "PowerShell 7", "tâche de fond", "-File", "powershell.exe 5.1")]
+    public async Task Command_Description_Says_It_Runs_In_PowerShell_7(string culture, params string[] expected)
+    {
+        CultureInfo previous = CultureInfo.CurrentUICulture;
+        CultureInfo.CurrentUICulture = new CultureInfo(culture);
+        try
+        {
+            var list = await McpServer.HandleRequestAsync(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = "tools/list" }, TestContext.Current.CancellationToken);
+            var tools = Assert.IsType<JsonArray>(list?["result"]?["tools"]);
+            string description = tools.Single(t => t?["name"]?.ToString() == "free")?["inputSchema"]?["properties"]?["command"]?["description"]?.ToString() ?? "";
+            Assert.Contains("& \"C:\\", description, StringComparison.Ordinal);
+            foreach (string text in expected) Assert.Contains(text, description, StringComparison.Ordinal);
+        }
+        finally
+        {
+            CultureInfo.CurrentUICulture = previous;
+        }
+    }
+
     [Fact]
     public void Status_Reads_The_Task_Through_The_Task_Scheduler_Api()
     {

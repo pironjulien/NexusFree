@@ -176,8 +176,74 @@ public sealed class DispatcherTests : IDisposable
         var oem = Encoding.GetEncoding(850);
         byte[] bytes = [.. new byte[] { 0xEF, 0xBB, 0xBF }, .. Encoding.UTF8.GetBytes("é utf8\r\n"), .. oem.GetBytes("é oem\r\n"), .. Encoding.UTF8.GetBytes("fin")];
 
-        Assert.Equal("é utf8\r\né oem\r\nfin", Dispatcher.DecodeOutput(bytes, oem));
-        Assert.Equal("", Dispatcher.DecodeOutput([], oem));
+        Assert.Equal("é utf8\r\né oem\r\nfin", Dispatcher.DecodeOutput(bytes, oem, Encoding.GetEncoding(1252)));
+        Assert.Equal("", Dispatcher.DecodeOutput([], oem, Encoding.GetEncoding(1252)));
+    }
+
+    /// <summary>Some native programs write the ANSI page instead of the OEM one (appcmd.exe: "╔chec de l'exÚcution" was
+    /// returned for "Échec de l'exécution"): each line that is not UTF-8 is read in whichever of the two reads as text.</summary>
+    [Theory]
+    [InlineData(1252, "Échec de l'exécution de la commande")]
+    [InlineData(1252, "l’opération a réussi à 100 %")]
+    [InlineData(850, "Tentative d'arrêt du service")]
+    [InlineData(850, "Déjà à jour, succès")]
+    [InlineData(850, "ÉCHEC : accès refusé")]
+    public void Output_Lines_In_The_Ansi_Or_The_Oem_Page_Are_Both_Read(int codePage, string line)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var oem = Encoding.GetEncoding(850);
+        var ansi = Encoding.GetEncoding(1252);
+        byte[] bytes = [.. Encoding.GetEncoding(codePage).GetBytes(line + "\r\n"), .. Encoding.UTF8.GetBytes("utf8 é")];
+
+        Assert.Equal(line + "\r\nutf8 é", Dispatcher.DecodeOutput(bytes, oem, ansi));
+    }
+
+    /// <summary>A native program's output captured by PowerShell (a variable, a pipe) is decoded by PowerShell itself
+    /// with <c>[Console]::OutputEncoding</c>: it was UTF-8 while sc.exe and iisreset write the OEM page, and came back as
+    /// "Tentative d'arr�t", replacement characters nothing could read back. The child here writes the OEM page as they do.</summary>
+    [Fact]
+    public async Task Native_Output_Captured_By_PowerShell_Is_Read_In_The_Page_It_Was_Written_In()
+    {
+        string bytes = Convert.ToBase64String(Dispatcher.OemEncoding().GetBytes("Tentative d'arrêt"));
+        string child = Convert.ToBase64String(Encoding.Unicode.GetBytes(
+            $"$b = [Convert]::FromBase64String('{bytes}'); $o = [Console]::OpenStandardOutput(); $o.Write($b, 0, $b.Length); $o.Flush()"));
+        string shell = Dispatcher.FindPowerShell();
+        var (exitCode, output, _) = await For().RunCommandAsync(
+            $"$x = & '{shell}' -NoProfile -NonInteractive -EncodedCommand {child}; \"variable: $x\"; & '{shell}' -NoProfile -NonInteractive -EncodedCommand {child} | ForEach-Object {{ \"pipe: $_\" }}; 'été ✓'");
+
+        Assert.Equal(0, exitCode);
+        Assert.Contains("variable: Tentative d'arrêt", output, StringComparison.Ordinal);
+        Assert.Contains("pipe: Tentative d'arrêt", output, StringComparison.Ordinal);
+        Assert.Contains("été ✓", output, StringComparison.Ordinal); // PowerShell's own output stays UTF-8
+    }
+
+    /// <summary>Errors and warnings come back as text: sent with -EncodedCommand, PowerShell wrote them to standard
+    /// error as a "#&lt; CLIXML &lt;Objs…&gt;" block.</summary>
+    [Fact]
+    public async Task Errors_And_Warnings_Come_Back_As_Text_Not_Clixml()
+    {
+        var (_, output, _) = await For().RunCommandAsync("Write-Warning 'attention'; Write-Error 'échec voulu ✓'; 'fin'");
+
+        Assert.DoesNotContain("CLIXML", output, StringComparison.Ordinal);
+        Assert.DoesNotContain("<Objs", output, StringComparison.Ordinal);
+        Assert.Contains("attention", output, StringComparison.Ordinal);
+        Assert.Contains("échec voulu ✓", output, StringComparison.Ordinal); // standard error in UTF-8 too
+        Assert.Contains("fin", output, StringComparison.Ordinal);
+    }
+
+    /// <summary>No ANSI colour codes ("[33;1mAVERTISSEMENT") in what an AI reads.</summary>
+    [Fact]
+    public async Task Output_Has_No_Ansi_Colour_Codes()
+    {
+        string shell = Dispatcher.FindPowerShell();
+        var (_, output, _) = await For().RunCommandAsync("Write-Warning 'attention' 3>&1 | Out-String; Write-Error 'échec voulu' 2>&1 | Out-String; "
+            + $"Write-Error 'sur stderr'; & '{shell}' -NoProfile -NonInteractive -Command 'Write-Warning enfant; Write-Error erreurenfant'");
+
+        Assert.DoesNotContain("\u001b", output, StringComparison.Ordinal);
+        Assert.Contains("attention", output, StringComparison.Ordinal);
+        Assert.Contains("sur stderr", output, StringComparison.Ordinal);
+        Assert.Contains("enfant", output, StringComparison.Ordinal); // a PowerShell it starts writes no colour either
+        Assert.Contains("erreurenfant", output, StringComparison.Ordinal);
     }
 
     /// <summary>The shell runs under SYSTEM: a <c>pwsh.exe</c> found through PATH counts only where no ordinary account

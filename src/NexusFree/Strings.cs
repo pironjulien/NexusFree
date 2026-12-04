@@ -21,8 +21,8 @@ internal static class Strings
         "Voie directe pour toute commande, tout binaire ou script Windows nécessitant une élévation Administrateur / SYSTEM, sans invite UAC. Le choix dépend des privilèges requis, pas du nom de la commande. Exécute l’opération demandée ; aucun essai non élevé ni free_status préalable n’est nécessaire.");
 
     internal static string CommandDescription => T(
-        "The shell or PowerShell command to run with SYSTEM elevation.",
-        "La commande shell ou PowerShell à exécuter avec élévation SYSTEM.");
+        "The PowerShell 7 (pwsh) command to run with SYSTEM elevation; it is never cmd. Call a program with & \"C:\\path\\tool.exe\" args. & is not a cmd chain (it starts a background job): use ; or if ($?). Avoid nested powershell -Command \"...$...\" (pwsh expands $ first): prefer -File or single quotes. Run a UTF-8 script without BOM with pwsh -File, not powershell.exe 5.1.",
+        "La commande PowerShell 7 (pwsh) à exécuter avec élévation SYSTEM ; jamais cmd. Appeler un programme par & \"C:\\chemin\\outil.exe\" args. & n'est pas un enchaînement cmd (il lance une tâche de fond) : utiliser ; ou if ($?). Éviter les powershell -Command \"...$...\" imbriqués (pwsh développe $ d'abord) : préférer -File ou des guillemets simples. Lancer un script UTF-8 sans BOM avec pwsh -File, pas powershell.exe 5.1.");
 
     internal static string TimeoutDescription => T(
         "Longest wait in seconds (default: 600). When it runs out the command keeps running (24 hours at most): free_result reads its result later.",

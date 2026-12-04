@@ -5,6 +5,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-04
+
+### Fixed
+- Accents of native programs captured by PowerShell (a variable, a pipe) are readable: `iisreset` or `sc.exe` came
+  back as `Tentative d'arr�t`. PowerShell decodes their output with `[Console]::OutputEncoding`, which NexusFree forced
+  to UTF-8 while these programs write the OEM code page. The console now keeps its code page (no more `chcp 65001`),
+  so native programs and PowerShell's decoding agree; PowerShell's own output is still written in UTF-8.
+- Programs that write the ANSI code page instead of the OEM one are readable: `appcmd.exe` returned
+  `╔chec de l'exÚcution`. A line that is not UTF-8 is read in whichever of the two pages gives text.
+- Errors and warnings come back as text instead of a `#< CLIXML <Objs…>` block (`-OutputFormat Text`).
+- No ANSI colour codes (`[33;1mAVERTISSEMENT`) in the output: plain text rendering, and `NO_COLOR` for the programs
+  the command starts.
+
+### Changed
+- The description of `command` and the skill say that the command runs in PowerShell 7, never cmd: how to call a
+  program (`& "path" args`), that `&` starts a background job instead of chaining, to avoid nested
+  `powershell -Command "…$…"`, and to run a UTF-8 script without BOM with `pwsh -File`.
+
 ## [1.6.3] - 2026-12-01
 
 ### Added
@@ -323,7 +341,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.3...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.4...HEAD
+[1.6.4]: https://github.com/pironjulien/NexusFree/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/pironjulien/NexusFree/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/pironjulien/NexusFree/compare/v1.6.1...v1.6.2
 [1.6.1]: https://github.com/pironjulien/NexusFree/compare/v1.6.0...v1.6.1

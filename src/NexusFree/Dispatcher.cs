@@ -25,9 +25,15 @@ internal sealed class Dispatcher
     /// them) before the answer is written with what arrived.</summary>
     internal static readonly TimeSpan OutputGrace = TimeSpan.FromSeconds(5);
 
-    // Sent before the command: no progress records (they would reach stderr as CLIXML), and UTF-8 output, the encoding
-    // the dispatcher reads, for PowerShell and for the native programs that follow the console code page.
-    private const string Prelude = "$ProgressPreference = 'SilentlyContinue'; $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); chcp.com 65001 > $null; ";
+    // Sent before the command: no progress records, no ANSI colour codes (this session's, and NO_COLOR for the programs
+    // it starts, PowerShell 7 included), and PowerShell's own output written in UTF-8 to standard output and error.
+    // [Console]::OutputEncoding, which PowerShell uses to decode a native program's output captured in a variable or a
+    // pipe, keeps the console code page: the OEM page that sc.exe, iisreset and the other native programs write (forced
+    // to UTF-8, it turned their accents into replacement characters nobody could read back).
+    private const string Prelude = "$ProgressPreference = 'SilentlyContinue'; $env:NO_COLOR = '1'; if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' }; "
+        + "$OutputEncoding = [Text.UTF8Encoding]::new($false); & { $utf8 = [Text.UTF8Encoding]::new($false); "
+        + "$out = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), $utf8); $out.AutoFlush = $true; [Console]::SetOut($out); "
+        + "$err = [IO.StreamWriter]::new([Console]::OpenStandardError(), $utf8); $err.AutoFlush = $true; [Console]::SetError($err) }; ";
 
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
@@ -356,7 +362,7 @@ internal sealed class Dispatcher
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        foreach (string argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded })
+        foreach (string argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-OutputFormat", "Text", "-EncodedCommand", encoded })
         {
             start.ArgumentList.Add(argument);
         }
@@ -379,23 +385,30 @@ internal sealed class Dispatcher
         await Task.WhenAll(stdout.Completion, stderr.Completion).WaitAsync(OutputGrace)
             .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
 
-        string outText = DecodeOutput(stdout.Snapshot(), OemEncoding());
-        string errText = DecodeOutput(stderr.Snapshot(), OemEncoding());
+        string outText = DecodeOutput(stdout.Snapshot(), OemEncoding(), AnsiEncoding());
+        string errText = DecodeOutput(stderr.Snapshot(), OemEncoding(), AnsiEncoding());
         string output = outText.Length > 0 && errText.Length > 0 ? outText + "\n" + errText : outText.Length > 0 ? outText : errText;
         return (process.ExitCode, output, stopped);
     }
 
-    /// <summary>The system's OEM code page, used by native programs that ignore the console's UTF-8 without a real
-    /// console (dism, netsh...).</summary>
+    /// <summary>The system's OEM code page: the console's, written by most native programs (sc.exe, dism, netsh...).</summary>
     internal static Encoding OemEncoding()
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         return Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
     }
 
-    /// <summary>Output read line by line in strict UTF-8; a line that is not valid UTF-8 is read in <paramref name="oem"/>
-    /// instead of being shown as replacement characters. A leading byte order mark is dropped.</summary>
-    internal static string DecodeOutput(byte[] bytes, Encoding oem)
+    /// <summary>The system's ANSI code page, written by some native programs instead of the OEM one (appcmd.exe).</summary>
+    internal static Encoding AnsiEncoding()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        return Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.ANSICodePage);
+    }
+
+    /// <summary>Output read line by line in strict UTF-8. A line that is not valid UTF-8 comes from a native program
+    /// that wrote the OEM or the ANSI code page: it is read in the one that gives text (<see cref="TextScore"/>), the
+    /// OEM page when both do as well. A leading byte order mark is dropped.</summary>
+    internal static string DecodeOutput(byte[] bytes, Encoding oem, Encoding ansi)
     {
         var utf8 = new UTF8Encoding(false, true);
         var text = new StringBuilder(bytes.Length);
@@ -406,10 +419,35 @@ internal sealed class Dispatcher
             if (end < 0) end = bytes.Length - 1;
             int count = end - start + 1;
             try { text.Append(utf8.GetString(bytes, start, count)); }
-            catch (DecoderFallbackException) { text.Append(oem.GetString(bytes, start, count)); }
+            catch (DecoderFallbackException)
+            {
+                string asOem = oem.GetString(bytes, start, count);
+                string? asAnsi = ansi.CodePage == oem.CodePage ? null : ansi.GetString(bytes, start, count);
+                text.Append(asAnsi is not null && TextScore(asAnsi) > TextScore(asOem) ? asAnsi : asOem);
+            }
             start = end + 1;
         }
         return text.ToString().TrimStart('﻿');
+    }
+
+    // Typographic signs that are neither a clue nor a fault: both pages decode some of them from the other's letters.
+    private const string NeutralSigns = " «»°‘’“”…–—€·";
+
+    /// <summary>How much a line read in the wrong code page would not look like text: each character outside ASCII
+    /// counts +1 when it is a letter, -2 when it is a capital inside a lowercase word ("exÚcution", "succŠs"), -1 when it
+    /// is another sign (box drawing "╔chec", "d‚j…", control characters), 0 for common typographic signs.</summary>
+    internal static int TextScore(string line)
+    {
+        int score = 0;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char c = line[i];
+            if (c < '\u0080' || NeutralSigns.Contains(c, StringComparison.Ordinal)) continue;
+            if (char.IsLower(c)) score++;
+            else if (char.IsUpper(c)) score += i > 0 && char.IsLower(line[i - 1]) ? -2 : 1;
+            else score--;
+        }
+        return score;
     }
 
     /// <summary>The answer under a temporary name, then renamed in the same folder (atomic on one volume): the client

@@ -30,7 +30,13 @@ Serveur MCP d'élévation souveraine universelle partagé par la Trinité (Claud
 
 ### `free(command, timeout_seconds=600)`
 Exécute n'importe quelle commande PowerShell ou binaire avec les droits `SYSTEM` sans aucune fenêtre UAC.
-* `command` (requis) : commande PowerShell, appel de binaire ou de script exact à exécuter avec élévation.
+* `command` (requis) : commande PowerShell, appel de binaire ou de script exact à exécuter avec élévation. Elle
+  s'exécute dans PowerShell 7 (`pwsh`), jamais dans cmd :
+  - appeler un programme par `& "C:\chemin\outil.exe" args` ;
+  - `&` n'est pas un enchaînement cmd (il lance une tâche de fond) : utiliser `;` ou `if ($?) { ... }` ;
+  - éviter les `powershell -Command "...$..."` imbriqués (`pwsh` développe `$` d'abord) : préférer `-File` ou des
+    guillemets simples ;
+  - lancer un script UTF-8 sans BOM avec `pwsh -File`, pas `powershell.exe` 5.1 (qui le lit dans la page ANSI).
 * `timeout_seconds` (optionnel, défaut 600) : attente maximale en secondes ; au-delà, la commande continue.
 * Retour : code de sortie et sortie de la commande ; une erreur est signalée avec `isError`. Une commande arrêtée
   revient avec le code de sortie 130 et n'est jamais un succès.

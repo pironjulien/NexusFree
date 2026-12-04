@@ -30,7 +30,12 @@ MCP server for universal elevation shared by Claude, Codex and Antigravity.
 
 ### `free(command, timeout_seconds=600)`
 Runs any PowerShell command or binary with `SYSTEM` rights, without any UAC window.
-* `command` (required): exact PowerShell command, binary or script call to run elevated.
+* `command` (required): exact PowerShell command, binary or script call to run elevated. It runs in PowerShell 7
+  (`pwsh`), never in cmd:
+  - call a program with `& "C:\path\tool.exe" args`;
+  - `&` is not a cmd chain (it starts a background job): use `;` or `if ($?) { ... }`;
+  - avoid a nested `powershell -Command "...$..."` (`pwsh` expands `$` first): prefer `-File` or single quotes;
+  - run a UTF-8 script without BOM with `pwsh -File`, not `powershell.exe` 5.1 (which reads it in the ANSI page).
 * `timeout_seconds` (optional, default 600): longest wait in seconds; the command keeps running past it.
 * Returns: the exit code and the command's output; an error is flagged with `isError`. A stopped command comes back
   with exit code 130 and is never a success.
