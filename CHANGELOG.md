@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.5] - 2026-12-10
+
+### Security
+- Built with .NET 11.0.1, Microsoft's security update of 2026-12-08: NexusFree.exe, compiled ahead of time with Native AOT, embeds the fixed runtime.
+  Nothing changes in how you use it; the update arrives like any other version.
+
 ## [1.6.4] - 2026-12-04
 
 ### Fixed
@@ -341,7 +347,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.4...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.5...HEAD
+[1.6.5]: https://github.com/pironjulien/NexusFree/compare/v1.6.4...v1.6.5
 [1.6.4]: https://github.com/pironjulien/NexusFree/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/pironjulien/NexusFree/compare/v1.6.2...v1.6.3
 [1.6.2]: https://github.com/pironjulien/NexusFree/compare/v1.6.1...v1.6.2
