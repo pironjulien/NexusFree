@@ -73,7 +73,7 @@ jobs:
             $files = @(Get-ChildItem $out -File | ForEach-Object Name)
             if (($files -join ',') -ne 'NexusFree.exe') { throw "$rid output is not one native engine: $($files -join ', ')" }
             Copy-Item install.ps1, LICENSE, README.md, SECURITY.md $out
-            Copy-Item plugin, fr $out -Recurse
+            Copy-Item plugin $out -Recurse
             Compress-Archive -Path "$out/*" -DestinationPath "dist/NexusFree-$rid.zip"
           }
           $version = & "$env:RUNNER_TEMP/publish-win-x64/NexusFree.exe" --version
