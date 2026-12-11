@@ -5,6 +5,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.6] - 2026-12-11
+
+### Changed
+- What NexusFree tells the AI is always in English, as with the other Nexus MCP servers: the MCP instructions, the
+  tool and parameter descriptions, and Antigravity's guide (the French copy of the guide is removed). What you read
+  yourself (command line, results, errors) still follows the Windows display language: French on a French Windows,
+  English otherwise.
+
 ## [1.6.5] - 2026-12-10
 
 ### Security
@@ -347,7 +355,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.5...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.6...HEAD
+[1.6.6]: https://github.com/pironjulien/NexusFree/compare/v1.6.5...v1.6.6
 [1.6.5]: https://github.com/pironjulien/NexusFree/compare/v1.6.4...v1.6.5
 [1.6.4]: https://github.com/pironjulien/NexusFree/compare/v1.6.3...v1.6.4
 [1.6.3]: https://github.com/pironjulien/NexusFree/compare/v1.6.2...v1.6.3

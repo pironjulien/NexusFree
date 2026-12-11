@@ -92,9 +92,9 @@ public sealed class SetupTests : IDisposable
     }
 
     [Theory]
-    [InlineData("en-US", "Direct route")]
-    [InlineData("fr-FR", "Voie directe")]
-    public void Antigravity_plugin_is_written_from_the_engine_in_the_display_language(string culture, string guide)
+    [InlineData("en-US")]
+    [InlineData("fr-FR")]
+    public void Antigravity_plugin_is_written_from_the_engine_in_English(string culture)
     {
         CultureInfo before = CultureInfo.CurrentUICulture;
         CultureInfo.CurrentUICulture = new CultureInfo(culture);
@@ -107,7 +107,7 @@ public sealed class SetupTests : IDisposable
             Assert.Equal(File.ReadAllBytes(Path.Join(repo, "plugin", "plugin.json")), File.ReadAllBytes(Path.Join(plugin, "plugin.json")));
             Assert.Equal(File.ReadAllBytes(Path.Join(repo, "plugin", "logo.png")), File.ReadAllBytes(Path.Join(plugin, "logo.png")));
             string skill = File.ReadAllText(Path.Join(plugin, "skills", "nexus-free", "SKILL.md"));
-            Assert.Contains(guide, skill, StringComparison.Ordinal);
+            Assert.Contains("Direct route", skill, StringComparison.Ordinal);
             var mcp = Assert.IsType<JsonObject>(JsonNode.Parse(File.ReadAllText(Path.Join(plugin, "mcp_config.json"))));
             Assert.Equal(engine, mcp["mcpServers"]?["nexus-free"]?["command"]?.GetValue<string>());
             Assert.Equal("--mcp", mcp["mcpServers"]?["nexus-free"]?["args"]?[0]?.GetValue<string>());

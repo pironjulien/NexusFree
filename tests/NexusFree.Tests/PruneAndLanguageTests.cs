@@ -41,19 +41,20 @@ public sealed class PruneAndLanguageTests : IDisposable
     }
 
     [Theory]
-    [InlineData("en-US", "Exit code", "Checks that the NexusFree elevation bridge works")]
-    [InlineData("de-DE", "Exit code", "Checks that the NexusFree elevation bridge works")]
-    [InlineData("fr-FR", "Code de sortie", "Vérifie l'état opérationnel")]
-    public async Task Texts_Follow_The_Windows_Display_Language(string culture, string exitCode, string statusDescription)
+    [InlineData("en-US", "Exit code")]
+    [InlineData("de-DE", "Exit code")]
+    [InlineData("fr-FR", "Code de sortie")]
+    public async Task Texts_Follow_The_Windows_Display_Language_While_Ai_Facing_Prompts_Stay_English(string culture, string exitCode)
     {
         CultureInfo previous = CultureInfo.CurrentUICulture;
         CultureInfo.CurrentUICulture = new CultureInfo(culture);
         try
         {
             Assert.Contains(exitCode, Strings.ExitCodeLine(0), StringComparison.Ordinal);
+            Assert.Contains("For any Windows operation", Strings.Instructions, StringComparison.Ordinal);
             var list = await McpServer.HandleRequestAsync(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = "tools/list" }, TestContext.Current.CancellationToken);
             var tools = Assert.IsType<JsonArray>(list?["result"]?["tools"]);
-            Assert.Contains(tools, t => t?["description"]?.ToString().StartsWith(statusDescription, StringComparison.Ordinal) == true);
+            Assert.Contains(tools, t => t?["description"]?.ToString().StartsWith("Checks that the NexusFree elevation bridge works", StringComparison.Ordinal) == true);
             var unknown = await McpServer.HandleRequestAsync(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 2, ["method"] = "nope" }, TestContext.Current.CancellationToken);
             Assert.Equal(culture.StartsWith("fr", StringComparison.Ordinal) ? "Méthode non supportée : nope" : "Unsupported method: nope", unknown?["error"]?["message"]?.ToString());
         }
@@ -67,7 +68,7 @@ public sealed class PruneAndLanguageTests : IDisposable
     /// not a cmd chain, to avoid nested -Command strings, and to run a UTF-8 script with pwsh -File.</summary>
     [Theory]
     [InlineData("en-US", "PowerShell 7", "background job", "-File", "powershell.exe 5.1")]
-    [InlineData("fr-FR", "PowerShell 7", "tâche de fond", "-File", "powershell.exe 5.1")]
+    [InlineData("fr-FR", "PowerShell 7", "background job", "-File", "powershell.exe 5.1")]
     public async Task Command_Description_Says_It_Runs_In_PowerShell_7(string culture, params string[] expected)
     {
         CultureInfo previous = CultureInfo.CurrentUICulture;

@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -184,9 +183,9 @@ internal static class Installer
         catch (FileNotFoundException) { return ""; }
     }
 
-    /// <summary>Antigravity's plugin in %USERPROFILE%\.gemini\config\plugins\nexus-free: manifest, logo, the guide in the
-    /// Windows display language (French when Windows is in French, English otherwise) and the MCP server, the engine's
-    /// absolute path for this account (Antigravity starts the command as written). Returns the plugin's folder.</summary>
+    /// <summary>Antigravity's plugin in %USERPROFILE%\.gemini\config\plugins\nexus-free: manifest, logo, the English
+    /// skill guide and the MCP server, the engine's absolute path for this account (Antigravity starts the command as
+    /// written). Returns the plugin's folder.</summary>
     internal static string WriteAntigravityPlugin(string engine, string? home = null)
     {
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -194,8 +193,7 @@ internal static class Installer
         string skills = Directory.CreateDirectory(Path.Combine(plugin, "skills", "nexus-free")).FullName;
         CopyResource("antigravity/plugin.json", Path.Combine(plugin, "plugin.json"));
         CopyResource("antigravity/logo.png", Path.Combine(plugin, "logo.png"));
-        bool french = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "fr";
-        CopyResource(french ? "antigravity/fr/SKILL.md" : "antigravity/SKILL.md", Path.Combine(skills, "SKILL.md"));
+        CopyResource("antigravity/SKILL.md", Path.Combine(skills, "SKILL.md"));
         var mcp = new JsonObject
         {
             ["mcpServers"] = new JsonObject
