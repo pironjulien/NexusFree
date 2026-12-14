@@ -5,6 +5,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.7] - 2026-12-14
+
+### Added
+- NexusFree speaks MCP 2026-07-28, the stateless revision: `server/discover`, `resultType` on every answer, and an
+  unknown version refused with the supported ones (`-32022`). Initialize-based clients are unchanged.
+- `free` runs as a background task (MCP Tasks extension) for a client that declares it, as Claude Code does: the
+  call returns at once and `tasks/get` gives the command's outcome, so the agent keeps working during a long elevated
+  command and resumes on its result. `tasks/cancel` stops the command, as a cancelled request does. Codex and
+  Antigravity, which do not declare the extension, wait as before.
+
 ## [1.6.6] - 2026-12-11
 
 ### Changed
@@ -355,7 +365,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.6...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.7...HEAD
+[1.6.7]: https://github.com/pironjulien/NexusFree/compare/v1.6.6...v1.6.7
 [1.6.6]: https://github.com/pironjulien/NexusFree/compare/v1.6.5...v1.6.6
 [1.6.5]: https://github.com/pironjulien/NexusFree/compare/v1.6.4...v1.6.5
 [1.6.4]: https://github.com/pironjulien/NexusFree/compare/v1.6.3...v1.6.4

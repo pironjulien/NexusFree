@@ -12,7 +12,7 @@ namespace NexusFree;
 public sealed class McpServer
 {
     public const string ServerName = "nexus-free";
-    public const string ServerVersion = "1.6.6";
+    public const string ServerVersion = "1.6.7";
     public static string? ConfiguredAgent { get; set; }
     public static string CurrentAgent { get; set; } = Journal.UnknownAgent;
     private static readonly HashSet<string> Protocols = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -154,7 +154,52 @@ public sealed class McpServer
         }
     }
 
+    /// <summary>What a task runs for a <c>free</c> call: the call as an initialize-era request (replaced in tests).</summary>
+    internal static Func<JsonObject, CancellationToken, Task<JsonObject?>> BackgroundCall = HandleCoreAsync;
+
+    /// <summary>One request, of either era: a request naming MCP 2026-07-28 in its _meta is answered statelessly
+    /// (StatelessMcp), the others as before.</summary>
     public static async Task<JsonObject?> HandleRequestAsync(JsonObject req, CancellationToken ct)
+    {
+        string? method = req["method"]?.GetValue<string>();
+        var id = req["id"];
+        var modern = StatelessMcp.RequestedVersion(req);
+        if (modern is null) return await HandleCoreAsync(req, ct);
+        if (string.IsNullOrEmpty(method) || id is null) return null;
+        if (modern != StatelessMcp.Version) return StatelessMcp.Unsupported(id, modern);
+        if (CurrentAgent == Journal.UnknownAgent && StatelessMcp.ClientName(req) is { } client)
+            CurrentAgent = Journal.IdentifyAgent(client);
+
+        JsonObject? response;
+        if (method == "server/discover")
+            response = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(), ["result"] = StatelessMcp.Discover(Strings.Instructions) };
+        else if (method == "tasks/get")
+            response = StatelessMcp.GetTask(req["params"]?["taskId"]?.ToString()) is { } shape
+                ? new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(), ["result"] = shape }
+                : StatelessMcp.Error(id, -32602, "Unknown or expired task");
+        else if (method == "tasks/cancel")
+            response = StatelessMcp.CancelTask(req["params"]?["taskId"]?.ToString())
+                ? new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(), ["result"] = new JsonObject() }
+                : StatelessMcp.Error(id, -32602, "Unknown or expired task");
+        else if (method == "tools/call" && StatelessMcp.TasksAllowed(req) && req["params"]?["name"]?.ToString() is "free" or "nexus_free_exec")
+        {
+            // The command runs as a task: the call returns at once, tasks/get gives its outcome.
+            var call = (JsonObject)req.DeepClone();
+            (call["params"] as JsonObject)?.Remove("_meta");
+            response = new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = id.DeepClone(),
+                ["result"] = StatelessMcp.StartTask(Strings.TaskRunning, stop => BackgroundCall(call, stop)),
+            };
+        }
+        else
+            response = await HandleCoreAsync(req, ct);
+        if (response is not null) StatelessMcp.Complete(response, method);
+        return response;
+    }
+
+    private static async Task<JsonObject?> HandleCoreAsync(JsonObject req, CancellationToken ct)
     {
         string? method = req["method"]?.GetValue<string>();
         var id = req["id"];

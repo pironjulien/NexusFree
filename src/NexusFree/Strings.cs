@@ -35,6 +35,10 @@ internal static class Strings
         $"[NexusFree] Request {id} is still running (since {sinceLocal.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}). Read it again later; do not run it a second time.",
         $"[NexusFree] La requête {id} est encore en cours (depuis {sinceLocal.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}). La relire plus tard ; ne pas la relancer.");
 
+    internal static string TaskRunning => T(
+        "[NexusFree] Elevated command running in the background.",
+        "[NexusFree] Commande élevée en cours en arrière-plan.");
+
     internal static string StillQueued(string id) => T(
         $"[NexusFree] Request {id} is waiting for the SYSTEM task: nothing ran yet.",
         $"[NexusFree] La requête {id} attend la tâche SYSTEM : rien n'a encore été exécuté.");
