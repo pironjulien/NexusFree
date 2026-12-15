@@ -101,7 +101,8 @@ public sealed class SetupTests : IDisposable
         try
         {
             string engine = @"C:\Users\x\.nexus\nexus-free\NexusFree.exe";
-            string plugin = Installer.WriteAntigravityPlugin(engine, root);
+            var (plugin, activation) = Installer.WriteAntigravityPlugin(engine, root);
+            Assert.Equal("enabled in Antigravity's config.json", activation);
             Assert.Equal(Path.Join(root, ".gemini", "config", "plugins", "nexus-free"), plugin);
             string repo = GetScriptTests.Repository();
             Assert.Equal(File.ReadAllBytes(Path.Join(repo, "plugin", "plugin.json")), File.ReadAllBytes(Path.Join(plugin, "plugin.json")));
@@ -113,6 +114,32 @@ public sealed class SetupTests : IDisposable
             Assert.Equal("--mcp", mcp["mcpServers"]?["nexus-free"]?["args"]?[0]?.GetValue<string>());
         }
         finally { CultureInfo.CurrentUICulture = before; }
+    }
+
+    [Fact]
+    public void Antigravity_plugin_is_enabled_in_config_json_unless_the_user_disabled_it()
+    {
+        // 15/12/2026: the plugin was written to ~\.gemini\config\plugins without plugins.nexus-free.enabled, so
+        // Antigravity never loaded it.
+        string config = Path.Join(root, ".gemini", "config", "config.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(config)!);
+        File.WriteAllText(config, """{"theme":"dark","plugins":{"gmail":{"enabled":true}}}""");
+        string engine = @"C:\Users\x\.nexus\nexus-free\NexusFree.exe";
+        Assert.Equal("enabled in Antigravity's config.json", Installer.WriteAntigravityPlugin(engine, root).Activation);
+        var json = Assert.IsType<JsonObject>(JsonNode.Parse(File.ReadAllText(config)));
+        Assert.True(json["plugins"]?["nexus-free"]?["enabled"]?.GetValue<bool>());
+        Assert.True(json["plugins"]?["gmail"]?["enabled"]?.GetValue<bool>());
+        Assert.Equal("dark", json["theme"]?.GetValue<string>());
+        Assert.Equal("already enabled", Installer.WriteAntigravityPlugin(engine, root).Activation);
+
+        json["plugins"]!["nexus-free"]!["enabled"] = false;
+        File.WriteAllText(config, json.ToJsonString());
+        Assert.Equal("disabled by the user, choice kept", Installer.WriteAntigravityPlugin(engine, root).Activation);
+        Assert.False(JsonNode.Parse(File.ReadAllText(config))?["plugins"]?["nexus-free"]?["enabled"]?.GetValue<bool>());
+
+        File.WriteAllText(config, "{ broken");
+        Assert.Throws<Installer.InstallException>(() => Installer.WriteAntigravityPlugin(engine, root));
+        Assert.Equal("{ broken", File.ReadAllText(config));
     }
 
     [Fact]

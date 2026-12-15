@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.8] - 2026-12-15
+
+### Fixed
+- The installer now enables NexusFree in Antigravity (`plugins.nexus-free.enabled` in
+  `%USERPROFILE%\.gemini\config\config.json`): the plugin was written but stayed off until enabled by hand. A plugin
+  you disabled stays disabled, other entries are untouched, and an unreadable `config.json` is never overwritten.
+
 ## [1.6.7] - 2026-12-14
 
 ### Added
@@ -365,7 +372,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.7...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.8...HEAD
+[1.6.8]: https://github.com/pironjulien/NexusFree/compare/v1.6.7...v1.6.8
 [1.6.7]: https://github.com/pironjulien/NexusFree/compare/v1.6.6...v1.6.7
 [1.6.6]: https://github.com/pironjulien/NexusFree/compare/v1.6.5...v1.6.6
 [1.6.5]: https://github.com/pironjulien/NexusFree/compare/v1.6.4...v1.6.5

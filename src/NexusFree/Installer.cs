@@ -44,7 +44,8 @@ internal static class Installer
             Console.WriteLine($"SYSTEM task '{Engine.TaskName}' configured for this account ({sid}).");
 
             Console.WriteLine("=== Antigravity plugin ===");
-            Console.WriteLine($"Antigravity plugin: {WriteAntigravityPlugin(engine)}");
+            var (antigravityPlugin, antigravityActivation) = WriteAntigravityPlugin(engine);
+            Console.WriteLine($"Antigravity plugin: {antigravityPlugin} ({antigravityActivation})");
 
             JsonObject status = Engine.GetStatus();
             if (status["installed"]?.GetValue<bool>() != true)
@@ -185,8 +186,8 @@ internal static class Installer
 
     /// <summary>Antigravity's plugin in %USERPROFILE%\.gemini\config\plugins\nexus-free: manifest, logo, the English
     /// skill guide and the MCP server, the engine's absolute path for this account (Antigravity starts the command as
-    /// written). Returns the plugin's folder.</summary>
-    internal static string WriteAntigravityPlugin(string engine, string? home = null)
+    /// written), then enabled in Antigravity's config.json. Returns the plugin's folder and the activation outcome.</summary>
+    internal static (string Plugin, string Activation) WriteAntigravityPlugin(string engine, string? home = null)
     {
         home ??= Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string plugin = Path.Combine(home, ".gemini", "config", "plugins", "nexus-free");
@@ -202,7 +203,34 @@ internal static class Installer
             },
         };
         File.WriteAllText(Path.Combine(plugin, "mcp_config.json"), mcp.ToJsonString(Engine.ReadableJson), new UTF8Encoding(false));
-        return plugin;
+        return (plugin, EnableAntigravityPlugin(Path.Combine(home, ".gemini", "config", "config.json")));
+    }
+
+    /// <summary>Antigravity loads a plugin only when config.json enables it (plugins.nexus-free.enabled): set it, as the
+    /// NexusRelay installer does, but keep the user's choice when they disabled it. Other entries are left as they are;
+    /// an unreadable config.json is not overwritten.</summary>
+    internal static string EnableAntigravityPlugin(string configPath)
+    {
+        JsonObject config;
+        if (!File.Exists(configPath)) config = [];
+        else
+        {
+            try { config = JsonNode.Parse(File.ReadAllText(configPath)) as JsonObject ?? throw new InstallException($"{configPath} is not a JSON object."); }
+            catch (System.Text.Json.JsonException e) { throw new InstallException($"{configPath} is not valid JSON ({e.Message}): enable nexus-free in Antigravity's plugins."); }
+        }
+        if (config["plugins"] is not JsonObject plugins) { plugins = []; config["plugins"] = plugins; }
+        if (plugins["nexus-free"] is not JsonObject entry) { entry = []; plugins["nexus-free"] = entry; }
+        if (entry["enabled"] is JsonValue v && v.TryGetValue(out bool enabled))
+        {
+            if (!enabled) return "disabled by the user, choice kept";
+            return "already enabled";
+        }
+        entry["enabled"] = true;
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        string temporary = configPath + ".nexus-free.tmp";
+        File.WriteAllText(temporary, config.ToJsonString(Engine.ReadableJson), new UTF8Encoding(false));
+        File.Move(temporary, configPath, overwrite: true);
+        return "enabled in Antigravity's config.json";
     }
 
     private static void CopyResource(string name, string target)
