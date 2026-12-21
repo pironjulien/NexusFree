@@ -26,7 +26,7 @@ internal static class Strings
         "Default false: runs as SYSTEM. true: runs elevated as the signed-in user, without any window, for what belongs to the user's account: winget, HKCU, the user profile and its files.";
 
     internal static string TimeoutDescription =>
-        "Longest wait in seconds (default: 600). When it runs out the command keeps running (24 hours at most): free_result reads its result later. Not used when the call goes on as a background task: the task ends with the command.";
+        "Longest wait in seconds (default: 600). When it runs out the command keeps running (24 hours at most): free_result reads its result later. Not used when the call goes on as a background task: the task ends with the command. An app that gives up on the call first stops the command.";
 
     internal static string ResultDescription =>
         "Reads by its id the result of a free request whose wait timed out: the exit code and output once the command has ended (kept 24 hours), otherwise its state (still running, waiting, unknown). Runs nothing.";
@@ -38,9 +38,17 @@ internal static class Strings
         $"[NexusFree] Request {id} is still running (since {sinceLocal.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}). Read it again later; do not run it a second time.",
         $"[NexusFree] La requête {id} est encore en cours (depuis {sinceLocal.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}). La relire plus tard ; ne pas la relancer.");
 
-    internal static string TaskRunning => T(
-        "[NexusFree] Elevated command running in the background.",
-        "[NexusFree] Commande élevée en cours en arrière-plan.");
+    internal static string TaskRunning(string id) => T(
+        $"[NexusFree] Elevated command running in the background (request {id}). Should this task be lost, read it with free_result and this id; do not run the command again.",
+        $"[NexusFree] Commande élevée en cours en arrière-plan (requête {id}). Si cette tâche est perdue, la lire avec free_result et cet identifiant ; ne pas relancer la commande.");
+
+    internal static string TaskStopping => T(
+        "[NexusFree] Stop requested: waiting for the command to end.",
+        "[NexusFree] Arrêt demandé : la fin de la commande est attendue.");
+
+    internal static string UnknownTask => T(
+        "Unknown or expired task: neither running nor answered. Check the actual state before running its command again.",
+        "Tâche inconnue ou expirée : ni en cours ni terminée avec un résultat. Vérifier l'état réel avant de relancer sa commande.");
 
     internal static string StillQueued(string id) => T(
         $"[NexusFree] Request {id} is waiting for the SYSTEM task: nothing ran yet.",
@@ -103,9 +111,9 @@ internal static class Strings
 
     internal static string UnknownTool(string name) => T($"Unknown tool: {name}", $"Outil inconnu : {name}");
 
-    internal static string UnknownToolArgument(string name) => T(
-        $"unknown argument '{name}' (command, as_user, timeout_seconds). Nothing ran.",
-        $"argument inconnu « {name} » (command, as_user, timeout_seconds). Rien n'a été exécuté.");
+    internal static string UnknownToolArgument(string name, string known) => T(
+        $"unknown argument '{name}' (known: {known}). Nothing ran.",
+        $"argument inconnu « {name} » (connus : {known}). Rien n'a été exécuté.");
 
     internal static string ToolFailed(string name, string message) => T(
         $"Tool {name} failed: {message}",

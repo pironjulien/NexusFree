@@ -411,6 +411,8 @@ public sealed class StopAndResultTests : IDisposable
         Assert.True(result.Success);
         Assert.Contains("the end", result.Output, StringComparison.Ordinal);
         await run;
+        // Still there for free_result, or for a restarted server: the task's own reading had removed it.
+        Assert.Equal(RequestState.Done, Engine.ReadResult(Inbox, Outbox, id).State);
 
         // Neither answered, nor running, nor waiting: its dispatcher was interrupted.
         string lost = Engine.NewRequestId();

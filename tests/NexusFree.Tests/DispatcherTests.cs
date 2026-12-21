@@ -106,6 +106,10 @@ public sealed class DispatcherTests : IDisposable
         string staleMarker = Path.Combine(Folder("outbox"), "req-dead" + Engine.RunningExtension);
         File.WriteAllBytes(staleMarker, []);
 
+        // A dispatcher of this version holds the claim, one of 1.7.0 or earlier the marker alone.
+        string claimed = Path.Combine(Folder("staging"), "req-claimed.json");
+        File.WriteAllText(claimed, RequestJson("'secret'"));
+        using (new FileStream(Path.Combine(Folder("staging"), "req-claimed" + Dispatcher.ClaimExtension), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose))
         using (new FileStream(Path.Combine(Folder("outbox"), "req-live" + Engine.RunningExtension), FileMode.Create, FileAccess.Write, FileShare.Read, 1, FileOptions.DeleteOnClose))
         {
             Assert.Equal(0, await For(Stranger).RunAsync());
@@ -114,6 +118,7 @@ public sealed class DispatcherTests : IDisposable
         Assert.False(File.Exists(deadRequest));
         Assert.False(File.Exists(deadScript));
         Assert.True(File.Exists(live));
+        Assert.True(File.Exists(claimed));
         Assert.Empty(Directory.GetFiles(Folder("outbox"))); // nothing was run or answered
     }
 
@@ -241,6 +246,16 @@ public sealed class DispatcherTests : IDisposable
     [InlineData("Set-StrictMode -Version Latest; cmd /c exit 5", 5)]
     [InlineData("Get-Item C:\\nexusfree-absent -ErrorAction SilentlyContinue; cmd /c exit 3010", 3010)]
     [InlineData("Get-Item C:\\nexusfree-absent -ErrorAction SilentlyContinue\ncmd /c exit 3010", 3010)]
+    [InlineData("if ($true) { Get-Item C:\\nexusfree-absent -ErrorAction SilentlyContinue; cmd /c exit 3010 }", 3010)]
+    [InlineData("foreach ($i in 1, 2) { try { Get-Item C:\\nexusfree-absent -ErrorAction Stop } catch { }; cmd /c exit 3010 }", 3010)]
+    [InlineData("try { Get-Item C:\\nexusfree-absent -ErrorAction Stop } catch { cmd /c exit 3010 }", 3010)]
+    [InlineData("cmd /c exit 3010; if ($true) { Get-Item C:\\nexusfree-absent }", 1)]
+    [InlineData("if (-not (Get-Item C:\\nexusfree-absent -ErrorAction SilentlyContinue)) { cmd /c exit 3010 }", 3010)]
+    [InlineData("if (Get-Item C:\\nexusfree-absent -ErrorAction SilentlyContinue) { 1 } else { cmd /c exit 3010 }", 3010)]
+    [InlineData("while (-not (Get-Item C:\\nexusfree-absent -ErrorAction SilentlyContinue)) { cmd /c exit 3010; break }", 3010)]
+    [InlineData("cmd /c exit 5; foreach ($i in (Get-Item C:\\nexusfree-absent)) { 1 }", 1)]
+    [InlineData("if (", 1)]
+    [InlineData("Set-StrictMode -Version Latest; $ErrorActionPreference = 'Stop'; 'done'; return", 0)]
     [InlineData("cmd /c exit 3010; Get-Item C:\\nexusfree-absent", 1)]
     [InlineData("cmd /c exit 3010\nGet-Item C:\\nexusfree-absent", 1)]
     [InlineData("cmd /c exit 3010; Get-NetAdapter nexusfree-absent", 1)]
@@ -253,10 +268,125 @@ public sealed class DispatcherTests : IDisposable
     public async Task The_Exit_Code_Of_The_Last_Program_Is_Kept(string command, int expected)
     {
         Assert.Equal(expected, (await For().RunCommandAsync(command)).ExitCode);
-        // The same from a script, as a command too long for a command line runs.
-        string script = Path.Combine(Folder("staging"), "long.ps1");
-        Assert.Equal(expected, (await For().RunCommandAsync($"# {new string('a', 20_000)}\n{command}", scriptFile: script)).ExitCode);
-        Assert.True(File.Exists(script));
+        Assert.Empty(Directory.GetFiles(Folder("staging")));
+    }
+
+    /// <summary>A script block and a function always "work" for PowerShell: their last program's failure came back as an
+    /// unmarked success. So did a script that leaves with <c>return</c>.</summary>
+    [Theory]
+    [InlineData("& { cmd /c exit 5 }", true)]
+    [InlineData("function Step { cmd /c exit 5 }; Step", true)]
+    [InlineData("$b = { cmd /c exit 5 }; & $b", true)]
+    [InlineData("cmd /c exit 5; return", true)]
+    [InlineData("& { cmd /c exit 0 }", false)]
+    [InlineData("cmd /c exit 5; 'handled'", false)]
+    [InlineData("return", false)]
+    [InlineData("Set-StrictMode -Version Latest; 'done'; return", false)]
+    public async Task A_Program_That_Fails_Out_Of_PowerShells_Sight_Is_Pointed_Out(string command, bool noted)
+    {
+        var (exitCode, output, _, errorAt) = await For().RunCommandAsync(command);
+        Assert.Equal(0, exitCode);
+        Assert.True(noted == errorAt >= 0, output);
+        Assert.Equal(noted, output.Contains("exit code 5", StringComparison.Ordinal));
+    }
+
+    /// <summary>A command's own first statement stays first: "using namespace" was refused and param() run as a command.</summary>
+    [Theory]
+    [InlineData("using namespace System.IO\n[Path]::GetFileName('C:\\a\\été')", "été")]
+    [InlineData("param($a = 'z')\n$a", "z")]
+    public async Task A_Script_Runs_As_It_Is_Written(string command, string expected)
+    {
+        var (exitCode, output, _, _) = await For().RunCommandAsync(command);
+        Assert.Equal((0, expected), (exitCode, output.Trim()));
+    }
+
+    /// <summary>The command was on PowerShell's command line, which Windows' event logs keep when a command fails, readable
+    /// by the PC's other accounts.</summary>
+    [Fact]
+    public async Task The_Command_Is_Never_On_The_Command_Line()
+    {
+        var (_, output, _, _) = await For().RunCommandAsync("'MARK' + 'ER-42'; (Get-CimInstance Win32_Process -Filter \"ProcessId=$PID\").CommandLine");
+        string[] lines = output.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal("MARKER-42", lines[0]);
+        string started = Encoding.Unicode.GetString(Convert.FromBase64String(lines[1].Split(' ')[^1].Trim('"')));
+        Assert.Contains("Invoke-Expression", started, StringComparison.Ordinal);
+        Assert.DoesNotContain("ER-42", started, StringComparison.Ordinal);
+    }
+
+    /// <summary>Calls made at once each start a dispatcher, and every one of them lists the whole inbox: two could take the
+    /// same request, and its command ran twice under SYSTEM; or a third removed it as an orphan before it ran.</summary>
+    [Fact]
+    public async Task Each_Request_Runs_Exactly_Once_Whatever_The_Number_Of_Dispatchers()
+    {
+        const int Requests = 24, Dispatchers = 12;
+        string ran = Folder("ran");
+        Directory.CreateDirectory(ran);
+        string owner = "";
+        var ids = Enumerable.Range(0, Requests).Select(_ => Engine.NewRequestId()).ToArray();
+        foreach (string id in ids) owner = Dispatcher.OwnerOf(Request(id, RequestJson($"$null = New-Item (Join-Path '{ran}' ('{id}.' + [Guid]::NewGuid()))")));
+        using var together = new Barrier(Dispatchers);
+        var threads = Enumerable.Range(0, Dispatchers).Select(_ => Task.Factory.StartNew(() =>
+        {
+            together.SignalAndWait();
+            return For(owner).RunAsync().GetAwaiter().GetResult();
+        }, TestContext.Current.CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+        Assert.All(await Task.WhenAll(threads), code => Assert.Equal(0, code));
+
+        Assert.Equal(ids.Order(StringComparer.Ordinal), Directory.GetFiles(ran).Select(f => Path.GetFileName(f)[..36]).Order(StringComparer.Ordinal));
+        Assert.All(ids, id => Assert.True(Answer(id)["success"]!.GetValue<bool>()));
+        Assert.Empty(Directory.GetFiles(Folder("staging")));
+        Assert.DoesNotContain("ERROR", File.ReadAllText(Path.Combine(Folder("logs"), "elevation.log")), StringComparison.Ordinal); // a request taken by another is no error
+    }
+
+    /// <summary>sfc.exe and wsl.exe write UTF-16: it came back with a NUL between letters and wrong accents, directly or
+    /// captured by PowerShell.</summary>
+    [Theory]
+    [InlineData("Начато сканирование системы.", 866, 1251)]
+    [InlineData("Windows リソース保護は、整合性違反を検出しませんでした。", 932, 932)]
+    public void Utf16_Output_Is_Read_In_Other_Languages(string text, int oem, int ansi)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        Assert.Equal(text + "\r\n", Dispatcher.DecodeOutput(Encoding.Unicode.GetBytes(text + "\r\n"), Encoding.GetEncoding(oem), Encoding.GetEncoding(ansi)));
+        if (oem == 866) Assert.Equal(text + "\r\n", Dispatcher.DecodeOutput(Encoding.UTF8.GetBytes(Encoding.GetEncoding(oem).GetString(Encoding.Unicode.GetBytes(text)) + "\r\n"), Encoding.GetEncoding(oem), Encoding.GetEncoding(ansi)));
+    }
+
+    /// <summary>A list separated by NULs (git ls-files -z) keeps them.</summary>
+    [Theory]
+    [InlineData("src/a.txt\0src/b.txt\0")]
+    [InlineData("été.txt\0b.txt\0\r\n")]
+    public void Nul_Separated_Output_Is_Left_As_It_Is(string text)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        Assert.Equal(text, Dispatcher.DecodeOutput(Encoding.UTF8.GetBytes(text), Encoding.GetEncoding(850), Encoding.GetEncoding(1252)));
+    }
+
+    [Fact]
+    public void Utf16_Output_Is_Read_Directly_And_Once_Captured()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var oem = Encoding.GetEncoding(850);
+        var ansi = Encoding.GetEncoding(1252);
+        const string Text = "Vérification terminée à 100 %.\r\n\r\nRéussi\r\n";
+        byte[] wide = Encoding.Unicode.GetBytes(Text);
+        Assert.Equal("été\r\n" + Text + "fin é", Dispatcher.DecodeOutput([.. Encoding.UTF8.GetBytes("été\r\n"), .. wide, .. Encoding.UTF8.GetBytes("fin é")], oem, ansi));
+
+        // As PowerShell passes it on: read in the OEM page, cut at each line break character, written in UTF-8.
+        string captured = string.Join("\r\n", oem.GetString(wide).Split('\r', '\n')) + "\r\n";
+        string read = Dispatcher.DecodeOutput(Encoding.UTF8.GetBytes(captured), oem, ansi);
+        Assert.Contains("Vérification terminée à 100 %.\r\n", read, StringComparison.Ordinal);
+        Assert.Contains("Réussi\r\n", read, StringComparison.Ordinal);
+        Assert.DoesNotContain("\0", read, StringComparison.Ordinal);
+
+        Assert.Equal(Encoding.UTF8, Dispatcher.PageOrUtf8(1)); // a page .NET does not know
+    }
+
+    [Fact]
+    public async Task A_Regional_Format_Without_A_Code_Page_Changes_Nothing()
+    {
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("hi-IN");
+        try { Assert.Equal((0, "fine"), await For().RunCommandAsync("'fine'").ContinueWith(t => (t.Result.ExitCode, t.Result.Output.Trim()), TaskScheduler.Default)); }
+        finally { System.Globalization.CultureInfo.CurrentCulture = before; }
     }
 
     /// <summary>The same with Windows PowerShell, used when PowerShell 7 is not installed.</summary>
@@ -268,6 +398,7 @@ public sealed class DispatcherTests : IDisposable
     {
         var dispatcher = new Dispatcher(_spool, [], Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"));
         Assert.Equal(expected, (await dispatcher.RunCommandAsync(command)).ExitCode);
+        Assert.DoesNotContain("NexusFreeEnd", (await dispatcher.RunCommandAsync("Write-Error 'zz'")).Output, StringComparison.Ordinal); // 5.1 quotes the invoking text
     }
 
     /// <summary>An error on the way of a command that ends well came back as an unmarked success.</summary>

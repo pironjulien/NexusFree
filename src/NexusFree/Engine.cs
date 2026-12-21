@@ -27,6 +27,9 @@ public sealed class CommandResult
     /// <summary>The command was stopped at its caller's request (never a success).</summary>
     public bool Stopped { get; init; }
 
+    /// <summary>The SYSTEM task could not be started: nothing ran.</summary>
+    internal bool NotStarted { get; init; }
+
     /// <summary>No answer came within the wait: the command may still be running.</summary>
     internal bool WaitTimedOut { get; init; }
 
@@ -134,6 +137,7 @@ public sealed class Engine
     {
         bool inboxReady = Directory.Exists(InboxDir);
         bool taskFound = false;
+        string? dispatcher = SystemSetup.DispatcherVersion();
         string taskStatus;
         JsonNode? lastRun = null, lastResult = null;
 
@@ -152,7 +156,8 @@ public sealed class Engine
 
         return new JsonObject
         {
-            ["installed"] = taskFound && inboxReady,
+            ["installed"] = taskFound && inboxReady && dispatcher is not null,
+            ["dispatcherVersion"] = dispatcher,
             ["taskName"] = TaskName,
             ["taskStatus"] = taskStatus,
             ["lastRun"] = lastRun,
@@ -191,14 +196,14 @@ public sealed class Engine
     /// stops the command and the processes it started; a wait that times out leaves it running. With <paramref name="asUser"/>
     /// it runs elevated as the signed-in authorized account instead of SYSTEM.</summary>
     public static Task<CommandResult> ExecuteAsync(string command, int timeoutSeconds = 600, bool asUser = false, CancellationToken stop = default) =>
-        ExecuteAsync(command, NewRequestId(), TimeSpan.FromSeconds(timeoutSeconds), asUser, CancellationToken.None, stop);
+        ExecuteAsync(command, NewRequestId(), TimeSpan.FromSeconds(timeoutSeconds), asUser, keep: false, CancellationToken.None, stop);
 
     /// <summary>Runs <paramref name="command"/> and waits for its end however long it takes (<see cref="Dispatcher.CommandLimit"/>
-    /// at most): for a background task, whose caller is not held by the wait.</summary>
-    internal static async Task<CommandResult> ExecuteToEndAsync(string command, bool asUser, CancellationToken stop)
+    /// at most): for a background task, whose caller is not held by the wait. The answer stays in the outbox, for
+    /// <c>free_result</c> or a restarted server, until <see cref="Forget"/> or <see cref="PruneOutbox"/>.</summary>
+    internal static async Task<CommandResult> ExecuteToEndAsync(string command, string id, bool asUser, CancellationToken stop)
     {
-        string id = NewRequestId();
-        CommandResult first = await ExecuteAsync(command, id, FollowSlice, asUser, CancellationToken.None, stop);
+        CommandResult first = await ExecuteAsync(command, id, FollowSlice, asUser, keep: true, CancellationToken.None, stop);
         return first.WaitTimedOut ? await FollowAsync(InboxDir, OutboxDir, id, FollowSlice, QueueLimit, StopGrace, stop) : first;
     }
 
@@ -217,7 +222,7 @@ public sealed class Engine
         int unknown = 0;
         while (true)
         {
-            CommandResult result = await WaitOrStopAsync(inboxDir, outboxDir, id, slice, grace, CancellationToken.None, stop);
+            CommandResult result = await WaitOrStopAsync(inboxDir, outboxDir, id, slice, grace, CancellationToken.None, stop, keep: true);
             if (!result.WaitTimedOut) return result;
             RequestState state = ReadResult(inboxDir, outboxDir, id).State;
             if (state == RequestState.Queued && DateTime.UtcNow >= queuedUntil)
@@ -230,7 +235,7 @@ public sealed class Engine
 
     /// <summary>Drops request <paramref name="id"/> in the inbox, starts the SYSTEM task and waits for its answer.
     /// <paramref name="ct"/> only abandons the wait; <paramref name="stop"/> stops the command.</summary>
-    internal static async Task<CommandResult> ExecuteAsync(string command, string id, TimeSpan timeout, bool asUser, CancellationToken ct, CancellationToken stop = default)
+    internal static async Task<CommandResult> ExecuteAsync(string command, string id, TimeSpan timeout, bool asUser, bool keep, CancellationToken ct, CancellationToken stop = default)
     {
         if (string.IsNullOrWhiteSpace(command))
         {
@@ -271,21 +276,21 @@ public sealed class Engine
         catch (Exception ex) when (ex is COMException or UnauthorizedAccessException or InvalidOperationException or InvalidCastException or FileNotFoundException)
         {
             try { File.Delete(inFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            return new CommandResult { Id = id, Success = false, ExitCode = 1, Error = Strings.TriggerFailed(TaskName, ex.Message) };
+            return new CommandResult { Id = id, Success = false, ExitCode = 1, NotStarted = true, Error = Strings.TriggerFailed(TaskName, ex.Message) };
         }
 
-        return await WaitOrStopAsync(InboxDir, OutboxDir, id, timeout, StopGrace, ct, stop);
+        return await WaitOrStopAsync(InboxDir, OutboxDir, id, timeout, StopGrace, ct, stop, keep);
     }
 
     /// <summary>Waits for the answer to <paramref name="id"/>; when <paramref name="stop"/> is cancelled first, asks the
     /// dispatcher to stop the command and reports what became of it.</summary>
-    internal static async Task<CommandResult> WaitOrStopAsync(string inboxDir, string outboxDir, string id, TimeSpan timeout, TimeSpan grace, CancellationToken ct, CancellationToken stop)
+    internal static async Task<CommandResult> WaitOrStopAsync(string inboxDir, string outboxDir, string id, TimeSpan timeout, TimeSpan grace, CancellationToken ct, CancellationToken stop, bool keep = false)
     {
         string outFile = Path.Combine(outboxDir, $"{id}.json");
         using var either = CancellationTokenSource.CreateLinkedTokenSource(ct, stop);
-        CommandResult result = await WaitForResultAsync(outFile, id, timeout, either.Token);
+        CommandResult result = await WaitForResultAsync(outFile, id, timeout, either.Token, keep);
         if (!result.WaitCancelled || ct.IsCancellationRequested || !stop.IsCancellationRequested) return result;
-        return await StopAsync(inboxDir, outFile, id, grace);
+        return await StopAsync(inboxDir, outFile, id, grace, keep);
     }
 
     /// <summary>
@@ -294,7 +299,7 @@ public sealed class Engine
     /// dispatcher ends the command's process tree and answers; that answer is waited for <paramref name="grace"/>. A
     /// command that ended by itself first keeps its real result. Never reported as a success by this method itself.
     /// </summary>
-    internal static async Task<CommandResult> StopAsync(string inboxDir, string outFile, string id, TimeSpan grace)
+    internal static async Task<CommandResult> StopAsync(string inboxDir, string outFile, string id, TimeSpan grace, bool keep = false)
     {
         try
         {
@@ -311,7 +316,7 @@ public sealed class Engine
             return new CommandResult { Id = id, Success = false, ExitCode = CancelledExitCode, Error = Strings.StopNotSent(id, ex.Message) };
         }
 
-        CommandResult answer = await WaitForResultAsync(outFile, id, grace, CancellationToken.None);
+        CommandResult answer = await WaitForResultAsync(outFile, id, grace, CancellationToken.None, keep);
         if (answer.WaitTimedOut)
         {
             // The request stays: a dispatcher still busy with an earlier request honours it when it gets there.
@@ -319,6 +324,21 @@ public sealed class Engine
         }
         try { File.Delete(marker); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         return answer;
+    }
+
+    /// <summary>Removes the answer to <paramref name="id"/>, kept for later and given to its caller after all.</summary>
+    internal static void Forget(string id)
+    {
+        try { File.Delete(Path.Combine(OutboxDir, $"{id}.json")); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Asks for request <paramref name="id"/> to be stopped, without waiting for its end (its answer stays to be
+    /// read): withdrawn when nothing ran yet, otherwise ended by its dispatcher.</summary>
+    internal static void RequestStop(string id)
+    {
+        try { new FileStream(Path.Combine(InboxDir, $"{id}.json"), FileMode.Open, FileAccess.Read, FileShare.None, 1, FileOptions.DeleteOnClose).Dispose(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { File.WriteAllBytes(Path.Combine(InboxDir, id + CancelExtension), []); }
     }
 
     /// <summary>Where request <paramref name="id"/> is, with its result once answered. Reads the spool only, as the
@@ -455,7 +475,7 @@ public sealed class Engine
     /// only after a successful parse, so an answer is never lost. A FileSystemWatcher wakes the wait at once; polling
     /// stays as the fallback for missed or overflowing notifications.
     /// </summary>
-    internal static async Task<CommandResult> WaitForResultAsync(string outFile, string id, TimeSpan timeout, CancellationToken ct)
+    internal static async Task<CommandResult> WaitForResultAsync(string outFile, string id, TimeSpan timeout, CancellationToken ct, bool keep = false)
     {
         DateTime deadline = DateTime.UtcNow + timeout;
         using var signal = new SemaphoreSlim(0);
@@ -481,7 +501,7 @@ public sealed class Engine
                         if (JsonNode.Parse(raw) is JsonObject node)
                         {
                             var result = ToResult(node, id);
-                            try { File.Delete(outFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                            if (!keep) try { File.Delete(outFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                             return result;
                         }
                         lastProblem = Strings.NotAnObject;

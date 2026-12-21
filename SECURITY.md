@@ -28,7 +28,9 @@ public issue. Include your Windows version, the account types involved and the s
   and the cause of a refusal (the request file's owner SID), never its command; it is renamed `elevation.log.1` at
   1 MB within the same folder, so both files keep that folder's rights (read-only for the authorized account).
   `free_status` reads it as the calling account. The AI app's own transcript keeps the command, so do not pass
-  secrets on the command line.
+  secrets on the command line. On the `SYSTEM` side the command is never on a process's command line (with
+  `NexusFree.exe --exec` it is on that of NexusFree.exe itself), but Windows' PowerShell event logs can still record a script it finds suspicious, or an error message that quotes it: read a secret from a protected
+  file.
 - **Updates:** `install.ps1 -Apply` runs `NexusFree.exe --setup-system` through an installed NexusFree, which replaces the dispatcher (`%ProgramFiles%\NexusFree\NexusFree.exe`) under `SYSTEM`; run it
   only from a copy you trust (a release whose files match its `SHA256SUMS.txt` and build attestation, or the
   repository).

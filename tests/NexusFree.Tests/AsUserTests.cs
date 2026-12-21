@@ -19,6 +19,8 @@ public sealed class AsUserTests : IDisposable
         return Dispatcher.ReadAuthorizedSid(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "NexusFree", "config.json"))!;
     }
 
+    public AsUserTests() => Directory.CreateDirectory(Path.Combine(_spool, "staging"));
+
     private Dispatcher For(string userSid) => new(_spool, [], Dispatcher.FindPowerShell(), userSid: userSid);
 
     [Fact]
@@ -68,8 +70,7 @@ public sealed class AsUserTests : IDisposable
         // A console program that reads its input ends at once.
         Assert.Equal(0, (await dispatcher.RunCommandAsync("$null = cmd /c more; 'done'", asUser: true).WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken)).ExitCode);
 
-        string script = Path.Combine(_spool, "long.ps1");
-        var (code, output, _, _) = await dispatcher.RunCommandAsync($"# {new string('a', 20_000)}\n'long'; exit 7", scriptFile: script, asUser: true);
+        var (code, output, _, _) = await dispatcher.RunCommandAsync($"# {new string('a', 20_000)}\n'long'; exit 7", asUser: true);
         Assert.Equal((7, "long"), (code, output.Trim()));
 
         string pidFile = Path.Combine(_spool, "child.pid");

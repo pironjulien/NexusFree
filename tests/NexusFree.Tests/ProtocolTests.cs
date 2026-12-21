@@ -88,6 +88,10 @@ public class ProtocolTests
             """{"jsonrpc":"2.0","id":2,"method":{"name":"ping"}}""",
             """{"jsonrpc":"2.0","method":"notifications/cancelled","params":[1]}""",
             """{"jsonrpc":"2.0","method":"notifications/cancelled","params":"1"}""",
+            """{"jsonrpc":"2.0","id":1,"id":1,"method":"ping"}""", // a key written twice ended the server
+            """{"jsonrpc":"2.0","id":1,"method":"\ud800"}""", // so did half a character
+            """{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}""", // a notification is never answered
+            """{"jsonrpc":"2.0","method":"ping"}""",
             """{"jsonrpc":"2.0","id":3,"method":"ping"}"""));
         var text = new StringWriter();
         var output = TextWriter.Synchronized(text);
@@ -100,6 +104,7 @@ public class ProtocolTests
         Assert.Contains("\"id\":3", written, StringComparison.Ordinal);
         Assert.DoesNotContain("\"id\":1", written, StringComparison.Ordinal);
         Assert.DoesNotContain("\"id\":2", written, StringComparison.Ordinal);
+        Assert.Single(written.Split('\n', StringSplitOptions.RemoveEmptyEntries));
     }
 
     /// <summary>A request with a field of the wrong type was never answered: the AI app waited for nothing.</summary>
@@ -117,6 +122,21 @@ public class ProtocolTests
         var answers = Written().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonNode.Parse(l)!).OrderBy(a => a["id"]!.GetValue<int>()).ToArray();
         Assert.Equal([11, 12], answers.Select(a => a["id"]!.GetValue<int>()));
         Assert.All(answers, a => Assert.Equal(-32602, a["error"]!["code"]!.GetValue<int>()));
+    }
+
+    /// <summary>free_status(request_id=...) showed every request's lines as if they were that one's.</summary>
+    [Theory]
+    [InlineData("free_status")]
+    [InlineData("free_result")]
+    public async Task A_Misspelled_Argument_Is_Named(string tool)
+    {
+        var answer = await McpServer.HandleRequestAsync(new JsonObject
+        {
+            ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = "tools/call",
+            ["params"] = new JsonObject { ["name"] = tool, ["arguments"] = new JsonObject { ["request_id"] = "x" } },
+        }, CancellationToken.None);
+        Assert.True(answer!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Contains("request_id", answer["result"]!["content"]![0]!["text"]!.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]

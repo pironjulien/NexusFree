@@ -46,7 +46,8 @@ Runs any PowerShell command or binary with `SYSTEM` rights, without any UAC wind
 * Returns: the exit code and the command's output, standard error last under `[Standard error]`; an error is flagged
   with `isError`. The exit code is that of the last statement (a program's own code is kept: 3010 and 1641 usually mean
   success with a restart, robocopy succeeds below 8). Code 0 with a `[Warning]` means that something was written to
-  standard error on the way: read it before calling the work done. A stopped command comes back
+  standard error on the way, or that a program failed inside a function or a script block: read it before calling the
+  work done. A stopped command comes back
   with exit code 130 and is never a success.
 
 ### `free_result(id)`

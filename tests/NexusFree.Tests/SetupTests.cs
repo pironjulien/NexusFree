@@ -156,6 +156,30 @@ public sealed class SetupTests : IDisposable
         Assert.False(File.Exists(target + ".old-12345678"));
     }
 
+    /// <summary>A copy that failed left no dispatcher at all: the old one was already gone.</summary>
+    [Fact]
+    public void Replace_leaves_the_target_in_place_when_the_new_file_cannot_be_copied()
+    {
+        string source = Path.Join(root, "new.exe");
+        string target = Path.Join(root, "NexusFree.exe");
+        File.WriteAllText(source, "new");
+        File.WriteAllText(target, "old");
+        using (new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.ThrowsAny<IOException>(() => SystemSetup.Replace(source, target));
+        Assert.Equal("old", File.ReadAllText(target));
+
+        // In use without being renamable: nothing is lost either.
+        using (new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.ThrowsAny<IOException>(() => SystemSetup.Replace(source, target));
+        Assert.Equal("old", File.ReadAllText(target));
+
+        // Running, as a program is: renamed aside, the new one in place.
+        using (new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            SystemSetup.Replace(source, target);
+        Assert.Equal("new", File.ReadAllText(target));
+        Assert.Empty(Directory.GetFiles(root, "*.new-*"));
+    }
+
     private string Junction(string name, string target)
     {
         string link = Path.Join(root, name);

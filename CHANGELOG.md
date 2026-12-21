@@ -5,6 +5,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-21
+
+### Security
+- The command is no longer on PowerShell's command line. Windows' PowerShell event logs keep that line when a command
+  fails (always, with Windows PowerShell 5.1), and the PC's other accounts can read them. It now runs from a file only
+  `SYSTEM` and Administrators can read, removed afterwards.
+
+### Fixed
+- Several `free` calls made at once could run the same command twice under `SYSTEM`, or drop one before it ran. Each
+  request is now taken by one dispatcher alone.
+- Output of `sfc` and `wsl` (UTF-16) is readable, captured by PowerShell or not.
+- The program's exit code is also kept when an ignored error comes earlier in the same `if`, loop or `try`. A program
+  that fails inside a script block or a function, or before `return`, is pointed out instead of passing for a success.
+- Commands that begin with `using namespace` or `param()` run.
+- With a Windows regional format such as Hindi or Georgian, every command came back as a failure without output.
+- A background task has its request's id: `free_result` reads it, and it survives a restart of the server. A cancelled
+  task says what became of its command. Tasks are announced for as long as a command may run.
+- `free_status` and `free_result` refuse an argument they do not know; parallel calls no longer fill the log with false
+  errors; a malformed message cannot end the server, and a notification is never answered.
+- Codex waits for a command up to an hour instead of stopping it after 5 minutes.
+- Installation: a failed copy leaves the previous dispatcher in place, an update whose `SYSTEM` side failed is tried
+  again, and installing again repairs a `SYSTEM` side that no longer works.
+
 ## [1.7.0] - 2026-12-21
 
 ### Added
@@ -406,7 +429,8 @@ runs the command as `SYSTEM`.
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.0...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.1...HEAD
+[1.7.1]: https://github.com/pironjulien/NexusFree/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/pironjulien/NexusFree/compare/v1.6.9...v1.7.0
 [1.6.9]: https://github.com/pironjulien/NexusFree/compare/v1.6.8...v1.6.9
 [1.6.8]: https://github.com/pironjulien/NexusFree/compare/v1.6.7...v1.6.8

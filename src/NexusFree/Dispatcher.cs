@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -16,7 +17,7 @@ namespace NexusFree;
 /// temporary name renamed once complete. The spool is never created here: without the ACLs of SystemSetup, any
 /// account could write to it.
 /// </summary>
-internal sealed class Dispatcher
+internal sealed partial class Dispatcher
 {
     internal const string SystemSid = "S-1-5-18";
     internal const string AdministratorsSid = "S-1-5-32-544";
@@ -36,19 +37,78 @@ internal sealed class Dispatcher
         + "$err = [IO.StreamWriter]::new([Console]::OpenStandardError(), $utf8); $err.AutoFlush = $true; [Console]::SetError($err) }; ";
 
     /// <summary>
-    /// Added after the command, whose exit code PowerShell alone would reduce to 0 or 1: an installer's 3010 ("done,
-    /// restart needed") came back as 1. Reached only when the command ends by itself without its own <c>exit</c>, and
-    /// does something only when its last statement failed: the native program's code is passed on, unless the failure
-    /// is that statement's own PowerShell error (then 1, as before: <c>$LASTEXITCODE</c> would be an earlier program's).
-    /// The error is located against the last statement of <paramref name="ast"/>, the parsed command, this one excluded.
-    /// Two line breaks first: they end a trailing comment and a trailing backtick.
+    /// The functions that give a command its exit code, which PowerShell alone would reduce to 0 or 1: an installer's
+    /// 3010 ("done, restart needed") came back as 1. <c>NexusFreeEnd</c> runs after the command's last statement:
+    /// <list type="bullet">
+    /// <item>it failed: the last program's code, or 1 when the failure is PowerShell's own (<c>NexusFreeErrorIsLast</c>:
+    /// the last error is located in the parsed command, and nothing that follows it in its blocks can have run after it;
+    /// <c>$LASTEXITCODE</c> would then be an earlier program's);</item>
+    /// <item>it worked: 0. A script block or a function always "works" for PowerShell, whatever its last program
+    /// answered: that code is written to standard error, which the answer points out.</item>
+    /// </list>
     /// </summary>
-    private static string Epilogue(string ast) =>
-        "\n\nif (-not $?) { Set-StrictMode -Off; $nfLast = " + ast + ".EndBlock.Statements; $nfLast = $nfLast[$nfLast.Count - 2].Extent; "
-        + "$nfError = if ($Error.Count) { $Error[0] }; $nfAt = $nfError.InvocationInfo; "
-        + "if ($LASTEXITCODE -and (-not $nfError -or $nfError.FullyQualifiedErrorId -like 'NativeCommandError*' -or $nfAt.ScriptName -like '*.ps1' "
-        + "-or $nfAt.ScriptLineNumber -lt $nfLast.StartLineNumber "
-        + "-or ($nfAt.ScriptLineNumber -eq $nfLast.StartLineNumber -and $nfAt.OffsetInLine -lt $nfLast.StartColumnNumber))) { exit $LASTEXITCODE }; exit 1 }";
+    private const string Functions = """
+        function NexusFreeNote { [Console]::Error.WriteLine("[NexusFree] The last program ended with exit code $global:LASTEXITCODE.") }
+        function NexusFreeErrorIsLast($ast) {
+            if (-not $global:Error.Count) { return $false }
+            $e = $global:Error[0]; $at = $e.InvocationInfo
+            if ($e.FullyQualifiedErrorId -like 'NativeCommandError*' -or $at.ScriptName -like '*.ps1') { return $false }
+            if (-not $at) { return $true }
+            $key = { param($line, $column) [long]$line * 1000000 + $column }
+            $here = & $key $at.ScriptLineNumber $at.OffsetInLine
+            # In the condition of an if or a loop, or left of ||: that alone is no failure for PowerShell, so what failed ran after it.
+            $later = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.IfStatementAst] -or $n -is [Management.Automation.Language.LoopStatementAst] -or $n.GetType().Name -eq 'PipelineChainAst' }, $true) | ForEach-Object {
+                if ($_ -is [Management.Automation.Language.IfStatementAst]) { $_.Clauses | ForEach-Object { $_.Item1 } }
+                elseif ($_ -is [Management.Automation.Language.LoopStatementAst]) { if ($_ -isnot [Management.Automation.Language.ForEachStatementAst]) { $_.Condition } }
+                elseif ("$($_.Operator)" -eq 'OrOr') { $_.LhsPipelineChain }
+            }
+            foreach ($node in $later) {
+                if ($node -and $here -ge (& $key $node.Extent.StartLineNumber $node.Extent.StartColumnNumber) -and $here -lt (& $key $node.Extent.EndLineNumber $node.Extent.EndColumnNumber)) { return $false }
+            }
+            foreach ($block in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.StatementBlockAst] -or $n -is [Management.Automation.Language.NamedBlockAst] }, $true)) {
+                $x = $block.Extent
+                if ($here -lt (& $key $x.StartLineNumber $x.StartColumnNumber) -or $here -gt (& $key $x.EndLineNumber $x.EndColumnNumber)) { continue }
+                $statements = @($block.Statements); if ($block -eq $ast.EndBlock) { $statements = @($statements | Select-Object -SkipLast 1) }
+                if ($statements.Count -and $here -lt (& $key $statements[-1].Extent.StartLineNumber $statements[-1].Extent.StartColumnNumber)) { return $false }
+                $try = $block.Parent
+                if ($try -is [Management.Automation.Language.TryStatementAst] -and $try.Body -eq $block -and @($try.CatchClauses | Where-Object { $_.Body.Statements.Count }).Count) { return $false }
+            }
+            return $true
+        }
+        function NexusFreeLeft($read) {
+            Set-StrictMode -Off; $ErrorActionPreference = 'Continue'
+            if (-not $read) { return 1 }
+            if ($global:LASTEXITCODE) { NexusFreeNote }
+            return 0
+        }
+        function NexusFreeEnd($worked, $text) {
+            Set-StrictMode -Off; $ErrorActionPreference = 'Continue'
+            if (-not $global:LASTEXITCODE) { if ($worked) { return 0 } else { return 1 } }
+            $ast = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null)
+            if (-not $worked) { if (NexusFreeErrorIsLast $ast) { return 1 } else { return $global:LASTEXITCODE } }
+            $functions = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true) | ForEach-Object Name)
+            $statements = @($ast.EndBlock.Statements)
+            $calls = if ($statements.Count -gt 1) { @($statements[-2].FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] }, $false)) } else { @() }
+            foreach ($call in $calls) {
+                $first = $call.CommandElements[0]
+                if ($first -is [Management.Automation.Language.ScriptBlockExpressionAst] -or $first -is [Management.Automation.Language.VariableExpressionAst] -or $functions -contains $call.GetCommandName()) { NexusFreeNote; break }
+            }
+            return 0
+        }
+
+        """;
+
+    /// <summary>Added after the command. Two line breaks first: they end a trailing comment and a trailing backtick.</summary>
+    private const string Epilogue = "\n\nexit (NexusFreeEnd $? $NexusFreeText)";
+
+    /// <summary>What the shell is started with: the command's file, never the command itself, which Windows' event logs
+    /// would keep with the command line, readable by the PC's other accounts. The file starts with the functions: Windows
+    /// PowerShell 5.1 puts this text before each error the command writes. <c>NexusFreeLeft</c> is reached only when the
+    /// command could not be read as PowerShell (1) or when it left with <c>return</c> (0).</summary>
+    private static string Bootstrap(string scriptFile) => Prelude
+        + $"$NexusFreeText = [IO.File]::ReadAllText('{scriptFile.Replace("'", "''", StringComparison.Ordinal)}', [Text.Encoding]::UTF8); "
+        + $"Invoke-Expression $NexusFreeText.Substring(0, {Functions.Length}); $NexusFreeText = $NexusFreeText.Substring({Functions.Length}); "
+        + "Invoke-Expression $NexusFreeText; exit (NexusFreeLeft $?)";
 
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
@@ -59,9 +119,6 @@ internal sealed class Dispatcher
 
     /// <summary>The exit code of a command ended at <see cref="CommandLimit"/> (128 + 9, as a killed process reports).</summary>
     internal const int LimitExitCode = 137;
-
-    /// <summary>The longest command line Windows starts a process with.</summary>
-    internal const int CommandLineLimit = 32767;
 
     /// <summary>The size past which <c>elevation.log</c> is renamed <c>elevation.log.1</c> (replacing the previous one) and
     /// a new log is started: the two files keep at most about twice this.</summary>
@@ -198,7 +255,7 @@ internal sealed class Dispatcher
 
     /// <summary>Removes from staging what a dispatcher ended before its answer (a shutdown) left there: a request, or
     /// its script, holds a command's text and nobody would ever remove it. A file is an orphan when no dispatcher holds
-    /// the running marker of its request.</summary>
+    /// the claim of its request (nor its running marker: a dispatcher of 1.7.0 or earlier has only that one).</summary>
     internal int RemoveOrphans()
     {
         int removed = 0;
@@ -207,10 +264,13 @@ internal sealed class Dispatcher
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
         foreach (string file in staged)
         {
+            if (file.EndsWith(ClaimExtension, StringComparison.OrdinalIgnoreCase)) continue;
             string id = Path.GetFileNameWithoutExtension(file);
-            if (Engine.RunningSince(Path.Combine(_outbox, id + Engine.RunningExtension)) is not null) continue;
+            using FileStream? claim = Claim(id);
+            if (claim is null || Engine.RunningSince(Path.Combine(_outbox, id + Engine.RunningExtension)) is not null) continue;
             try
             {
+                if (!File.Exists(file)) continue; // its dispatcher has just ended with it
                 File.Delete(file);
                 removed++;
             }
@@ -220,34 +280,57 @@ internal sealed class Dispatcher
         return removed;
     }
 
+    internal const string ClaimExtension = ".claim";
+
+    /// <summary>The exclusive right to a request: <c>staging\&lt;id&gt;.claim</c>, open by one dispatcher alone from before
+    /// it takes the request until after its answer, and gone with it. Moving the request is no such right: two
+    /// dispatchers moving the same file at once can both succeed, and both ran the command. Null when another holds it.</summary>
+    private FileStream? Claim(string id)
+    {
+        try { return new FileStream(Path.Combine(_staging, id + ClaimExtension), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
     private async Task HandleAsync(string request)
     {
         string id = Path.GetFileNameWithoutExtension(request);
         string staged = Path.Combine(_staging, id + ".json");
         string stopRequest = Path.Combine(_inbox, id + Engine.CancelExtension);
-        // Held from before the request leaves the inbox until after its answer: its caller reads "running" from it.
+        FileStream? claimed = Claim(id);
+        for (int attempt = 0; claimed is null; attempt++)
+        {
+            // Held by another instance (the task runs them in parallel): it takes the request at once. Still there: that
+            // instance could not (its caller was still writing it), so it is tried again rather than left.
+            if (!File.Exists(request)) return;
+            if (attempt == 200)
+            {
+                Log($"Could not claim request {id}", "ERROR");
+                return;
+            }
+            await Task.Delay(25);
+            claimed = Claim(id);
+        }
+        using FileStream claim = claimed;
+        // Held from before the request leaves the inbox until after its answer: its caller reads "running" from it, and
+        // may be looking at it right now.
         FileStream? marker = HoldRunningMarker(id);
-        try
-        {
-            // Out of the inbox first: the authorized account can no longer change or replace it.
-            File.Move(request, staged, overwrite: true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Another dispatcher instance took it (the task runs instances in parallel), its caller withdrew it, or it
-            // is still being written.
-            marker?.Dispose();
-            Log($"Could not move {Path.GetFileName(request)} to staging ({ex.GetType().Name}): {ex.Message}", "ERROR");
-            return;
-        }
-        // Held by another instance that lost the race for this request, and lets go of it at once: taken then, or the
-        // command would run while its caller reads "interrupted".
         for (int attempt = 0; marker is null && attempt < 40; attempt++)
         {
             await Task.Delay(25);
             marker = HoldRunningMarker(id);
         }
         using FileStream? running = marker;
+        try
+        {
+            // Out of the inbox first: the authorized account can no longer change or replace it.
+            File.Move(request, staged, overwrite: true);
+        }
+        catch (FileNotFoundException) { return; } // answered by another instance, or withdrawn by its caller
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log($"Could not move {Path.GetFileName(request)} to staging ({ex.GetType().Name}): {ex.Message}", "ERROR");
+            return;
+        }
 
         DateTimeOffset started = DateTimeOffset.Now;
         bool success = false, stopped = false, limitReached = false;
@@ -300,7 +383,7 @@ internal sealed class Dispatcher
             }
             else limitReached = false; // it ended by itself as the limit came
         }
-        catch (Exception ex) when (ex is DispatchException or UserProcess.UnavailableException or IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is DispatchException or UserProcess.UnavailableException or IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or NotSupportedException or System.ComponentModel.Win32Exception)
         {
             success = false;
             exitCode = 1;
@@ -372,23 +455,24 @@ internal sealed class Dispatcher
         throw new DispatchException(Strings.RequestWithoutCommand, "no command ('command' missing or empty)");
     }
 
-    /// <summary>Runs the command in PowerShell (encoded, so quotes reach it unchanged) and returns its exit code and
-    /// its output, standard output then standard error. When <paramref name="stopRequested"/> turns true while it runs,
-    /// its whole process tree is ended and what it wrote until then is returned, marked as stopped.
+    /// <summary>Runs the command in PowerShell from a file of staging (SYSTEM and Administrators only) and returns its
+    /// exit code and its output, standard output then standard error. When <paramref name="stopRequested"/> turns true
+    /// while it runs, its whole process tree is ended and what it wrote until then is returned, marked as stopped.
     /// ErrorOutputAt is where standard error starts in the output, -1 when the command wrote nothing there.</summary>
     internal async Task<(int ExitCode, string Output, bool Stopped, int ErrorOutputAt)> RunCommandAsync(string command, Func<bool>? stopRequested = null, string? scriptFile = null, bool asUser = false)
     {
-        string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(Prelude + command + Epilogue("$MyInvocation.MyCommand.ScriptBlock.Ast")));
-        // A command too long for a command line (about 12,000 characters once encoded) is written to scriptFile, in
-        // staging (SYSTEM and Administrators only), and run from there in the same way: same scope, same exit code.
-        if (scriptFile is not null && encoded.Length + _shell.Length + 128 > CommandLineLimit)
+        string script = scriptFile ?? Path.Combine(_staging, "run-" + Guid.NewGuid().ToString("N") + ".ps1");
+        try
         {
-            string literal = scriptFile.Replace("'", "''", StringComparison.Ordinal);
-            string ast = $"[Management.Automation.Language.Parser]::ParseInput([IO.File]::ReadAllText('{literal}', [Text.Encoding]::UTF8), [ref]$null, [ref]$null)";
-            File.WriteAllText(scriptFile, command + Epilogue(ast), Utf8NoBom);
-            encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(Prelude + $"Invoke-Expression ([IO.File]::ReadAllText('{literal}', [Text.Encoding]::UTF8))"));
+            File.WriteAllText(script, Functions + command + Epilogue, Utf8NoBom);
+            return await RunScriptAsync(script, stopRequested, asUser);
         }
+        finally { TryDelete(script); }
+    }
 
+    private async Task<(int ExitCode, string Output, bool Stopped, int ErrorOutputAt)> RunScriptAsync(string script, Func<bool>? stopRequested, bool asUser)
+    {
+        string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(Bootstrap(script)));
         string[] arguments = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-OutputFormat", "Text", "-EncodedCommand", encoded];
         if (asUser)
         {
@@ -445,22 +529,32 @@ internal sealed class Dispatcher
     }
 
     /// <summary>The system's OEM code page: the console's, written by most native programs (sc.exe, dism, netsh...).</summary>
-    internal static Encoding OemEncoding()
-    {
-        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        return Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage);
-    }
+    internal static Encoding OemEncoding() => PageOrUtf8(GetOEMCP());
 
     /// <summary>The system's ANSI code page, written by some native programs instead of the OEM one (appcmd.exe).</summary>
-    internal static Encoding AnsiEncoding()
+    internal static Encoding AnsiEncoding() => PageOrUtf8(GetACP());
+
+    /// <summary>The encoding of a code page of the system, never of the account's regional format, which may have none
+    /// (Hindi, Georgian); UTF-8 when .NET does not know it.</summary>
+    internal static Encoding PageOrUtf8(uint page)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        return Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.ANSICodePage);
+        try { return Encoding.GetEncoding((int)page); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException) { return Encoding.UTF8; }
     }
+
+    [LibraryImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial uint GetOEMCP();
+
+    [LibraryImport("kernel32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial uint GetACP();
 
     /// <summary>Output read line by line in strict UTF-8. A line that is not valid UTF-8 comes from a native program
     /// that wrote the OEM or the ANSI code page: it is read in the one that gives text (<see cref="TextScore"/>), the
-    /// OEM page when both do as well. A leading byte order mark is dropped.</summary>
+    /// OEM page when both do as well. A line in UTF-16 (sfc.exe, wsl.exe) is read as such, also when PowerShell had captured
+    /// it and read it in the OEM page. A leading byte order mark is dropped.</summary>
     internal static string DecodeOutput(byte[] bytes, Encoding oem, Encoding ansi)
     {
         var utf8 = new UTF8Encoding(false, true);
@@ -471,7 +565,17 @@ internal sealed class Dispatcher
             int end = Array.IndexOf(bytes, (byte)'\n', start);
             if (end < 0) end = bytes.Length - 1;
             int count = end - start + 1;
-            try { text.Append(utf8.GetString(bytes, start, count)); }
+            if (bytes.AsSpan(start, count).Contains((byte)0) && ReadUtf16Line(bytes.AsSpan(start), out int used) is { } wide)
+            {
+                text.Append(wide);
+                start += used;
+                continue;
+            }
+            try
+            {
+                string line = utf8.GetString(bytes, start, count);
+                text.Append(line.Contains('\0', StringComparison.Ordinal) ? RepairCaptured(line, oem) : line);
+            }
             catch (DecoderFallbackException)
             {
                 string asOem = oem.GetString(bytes, start, count);
@@ -481,6 +585,61 @@ internal sealed class Dispatcher
             start = end + 1;
         }
         return text.ToString().TrimStart('﻿');
+    }
+
+    /// <summary>The line of UTF-16 at the start of <paramref name="bytes"/>, line break included, or null when it is not
+    /// one. In Latin letters most characters have a NUL as their high byte; in any language, the line ends with a wide line
+    /// break and holds no control character.</summary>
+    private static string? ReadUtf16Line(ReadOnlySpan<byte> bytes, out int used)
+    {
+        int pairs = 0, high = 0;
+        bool ended = false;
+        for (used = 0; used + 1 < bytes.Length && used < 65536; used += 2)
+        {
+            pairs++;
+            if (bytes[used + 1] == 0) high++;
+            if (bytes[used] == '\n' && bytes[used + 1] == 0) 
+            {
+                used += 2;
+                ended = used >= 4 && bytes[used - 4] == '\r' && bytes[used - 3] == 0;
+                break;
+            }
+        }
+        if (pairs == 0 || (high * 2 < pairs && !ended)) return null;
+        try
+        {
+            string text = new UnicodeEncoding(false, false, true).GetString(bytes[..used]).TrimStart('\uFEFF');
+            return IsText(text) ? text : null;
+        }
+        catch (DecoderFallbackException) { return null; }
+    }
+
+    private static bool IsText(string text)
+    {
+        foreach (char c in text)
+        {
+            if (c is '\r' or '\n' or '\t' or '\b') continue;
+            if (char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.OtherNotAssigned or UnicodeCategory.PrivateUse) return false;
+        }
+        return true;
+    }
+
+    /// <summary>A line of UTF-16 that PowerShell captured from a program and read in the OEM page, one character per byte
+    /// ("r\0Ú\0p\0"): its bytes are taken back and read again. Any other line with a NUL (a NUL-separated list) is
+    /// returned as it is.</summary>
+    private static string RepairCaptured(string line, Encoding oem)
+    {
+        string content = line.TrimEnd('\r', '\n');
+        string ending = line[content.Length..];
+        // The line break itself was cut in two: its second byte starts the next line.
+        byte[] bytes = oem.GetBytes(content.StartsWith('\0') ? content[1..] : content);
+        if (bytes.Length == 0) return ending;
+        if (bytes.Length % 2 != 0) return line;
+        if (ReadUtf16Line(bytes, out int used) is { } latin && used == bytes.Length) return latin + ending;
+        // Other languages: their high bytes are read as control characters, which a list separated by NULs does not hold.
+        if (!content.Any(c => c < ' ' && c is not ('\0' or '\t'))) return line;
+        string text = Encoding.Unicode.GetString(bytes);
+        return IsText(text) && !text.Contains('\uFFFD', StringComparison.Ordinal) ? text + ending : line;
     }
 
     // Typographic signs that are neither a clue nor a fault: both pages decode some of them from the other's letters.

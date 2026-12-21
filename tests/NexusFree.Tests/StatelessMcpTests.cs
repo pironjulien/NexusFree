@@ -11,7 +11,7 @@ namespace NexusFree.Tests;
 [Collection("McpServerStatic")]
 public sealed class StatelessMcpTests : IDisposable
 {
-    private readonly Func<JsonObject, CancellationToken, Task<JsonObject?>> original = McpServer.BackgroundCall;
+    private readonly Func<JsonObject, string, CancellationToken, Task<JsonObject?>> original = McpServer.BackgroundCall;
     private readonly TimeSpan direct = McpServer.DirectAnswer;
     public StatelessMcpTests() => McpServer.DirectAnswer = TimeSpan.FromMilliseconds(200);
     public void Dispose() { McpServer.BackgroundCall = original; McpServer.DirectAnswer = direct; }
@@ -46,7 +46,7 @@ public sealed class StatelessMcpTests : IDisposable
     public async Task Free_runs_as_a_task_and_can_be_cancelled()
     {
         var release = new TaskCompletionSource();
-        McpServer.BackgroundCall = async (call, stop) =>
+        McpServer.BackgroundCall = async (call, _, stop) =>
         {
             Assert.Null(call["params"]!["_meta"]); // the command runs as an initialize-era call
             await release.Task.WaitAsync(stop);
@@ -72,9 +72,58 @@ public sealed class StatelessMcpTests : IDisposable
 
         release = new TaskCompletionSource();
         string other = (await Ask(Call()))!["result"]!["taskId"]!.ToString();
+        Assert.True(Engine.IsRequestId(other)); // read with free_result should this server be restarted
         await Ask(Modern("tasks/cancel", new JsonObject { ["taskId"] = other }));
-        Assert.Equal("cancelled", (await Ask(Modern("tasks/get", new JsonObject { ["taskId"] = other })))!["result"]!["status"]!.ToString());
+        for (int i = 0; i < 100; i++)
+        {
+            done = (await Ask(Modern("tasks/get", new JsonObject { ["taskId"] = other })))!["result"]!;
+            if (done["status"]!.ToString() != "working") break;
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+        }
+        Assert.Equal("cancelled", done["status"]!.ToString());
         Assert.Equal(-32602, (await Ask(Modern("tasks/get", new JsonObject { ["taskId"] = "free-unknown" })))!["error"]!["code"]!.GetValue<int>());
+    }
+
+    /// <summary>A cancelled task said "cancelled" and "running" at once, and dropped what the stop had given: the command
+    /// may still run, or had ended by itself.</summary>
+    [Theory]
+    [InlineData(true, "cancelled", "may still be running")]
+    [InlineData(false, "completed", null)]
+    public async Task A_cancelled_task_tells_what_became_of_its_command(bool isError, string status, string? message)
+    {
+        var answer = new TaskCompletionSource();
+        McpServer.BackgroundCall = async (_, _, _) =>
+        {
+            await answer.Task;
+            return new JsonObject { ["result"] = McpServer.ToolResult("may still be running", isError) };
+        };
+        string id = (await Ask(Modern("tools/call", new JsonObject { ["name"] = "free", ["arguments"] = new JsonObject { ["command"] = "x" } })))!["result"]!["taskId"]!.ToString();
+        async Task<JsonNode> Get() => (await Ask(Modern("tasks/get", new JsonObject { ["taskId"] = id })))!["result"]!;
+        await Ask(Modern("tasks/cancel", new JsonObject { ["taskId"] = id }));
+        var waiting = await Get();
+        Assert.Equal(("working", Strings.TaskStopping), (waiting["status"]!.ToString(), waiting["statusMessage"]!.ToString()));
+        answer.SetResult();
+        JsonNode ended = waiting;
+        for (int i = 0; i < 100 && ended["status"]!.ToString() == "working"; i++)
+        {
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+            ended = await Get();
+        }
+        Assert.Equal((status, message), (ended["status"]!.ToString(), ended["statusMessage"]?.ToString()));
+    }
+
+    /// <summary>After a restart of the server, a command still running under SYSTEM was an "unknown task".</summary>
+    [Fact]
+    public void A_task_started_before_a_restart_is_read_from_the_spool()
+    {
+        string id = Engine.NewRequestId();
+        var running = StatelessMcp.FromSpool(id, new RequestStatus(RequestState.Running, SinceUtc: DateTime.UtcNow.AddHours(-1)))!;
+        Assert.Equal(("working", id), (running["status"]!.ToString(), running["taskId"]!.ToString()));
+        Assert.True(running["ttlMs"]!.GetValue<int>() > Dispatcher.CommandLimit.TotalMilliseconds);
+        var done = StatelessMcp.FromSpool(id, new RequestStatus(RequestState.Done, new CommandResult { Id = id, Success = true, Output = "the end" }))!;
+        Assert.Equal("completed", done["status"]!.ToString());
+        Assert.Contains("the end", done["result"]!["content"]![0]!["text"]!.ToString(), StringComparison.Ordinal);
+        Assert.Null(StatelessMcp.FromSpool(id, new RequestStatus(RequestState.Unknown)));
     }
 
     /// <summary>Every command became a task to come back to, even one of a second.</summary>
@@ -82,7 +131,7 @@ public sealed class StatelessMcpTests : IDisposable
     public async Task A_short_command_is_answered_directly_and_a_cancelled_one_is_stopped()
     {
         McpServer.DirectAnswer = TimeSpan.FromSeconds(30);
-        McpServer.BackgroundCall = (_, _) => Task.FromResult<JsonObject?>(new JsonObject { ["result"] = new JsonObject { ["isError"] = false } });
+        McpServer.BackgroundCall = (_, _, _) => Task.FromResult<JsonObject?>(new JsonObject { ["result"] = new JsonObject { ["isError"] = false } });
         JsonObject Call() => Modern("tools/call", new JsonObject { ["name"] = "free", ["arguments"] = new JsonObject { ["command"] = "whoami" } });
         var answer = (await Ask(Call()))!;
         Assert.Equal(4, answer["id"]!.GetValue<int>());
@@ -90,7 +139,7 @@ public sealed class StatelessMcpTests : IDisposable
         Assert.False(answer["result"]!["isError"]!.GetValue<bool>());
 
         var stopped = new TaskCompletionSource();
-        McpServer.BackgroundCall = async (_, stop) =>
+        McpServer.BackgroundCall = async (_, _, stop) =>
         {
             try { await Task.Delay(Timeout.Infinite, stop); }
             finally { stopped.SetResult(); }
@@ -105,7 +154,7 @@ public sealed class StatelessMcpTests : IDisposable
     public async Task A_client_without_the_extension_never_gets_a_task()
     {
         var called = false;
-        McpServer.BackgroundCall = (_, _) => { called = true; return Task.FromResult<JsonObject?>(null); };
+        McpServer.BackgroundCall = (_, _, _) => { called = true; return Task.FromResult<JsonObject?>(null); };
         var answer = await Ask(Modern("tools/call", new JsonObject { ["name"] = "free_status", ["arguments"] = new JsonObject() }, tasks: false));
         Assert.Equal("complete", answer!["result"]!["resultType"]!.ToString());
         Assert.False(called);

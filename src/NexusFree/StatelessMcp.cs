@@ -27,8 +27,9 @@ internal static class StatelessMcp
     /// <summary>The tool list only changes with a new version of the server.</summary>
     public const int ToolsTtlMs = 3_600_000;
 
-    /// <summary>A finished task stays readable this long (ms).</summary>
-    public const int TaskTtlMs = 3_600_000;
+    /// <summary>How long a task is announced for, and stays readable once finished (ms): longer than the longest command
+    /// (<see cref="Dispatcher.CommandLimit"/>), or a client could give up on one that still runs.</summary>
+    public const int TaskTtlMs = 25 * 3_600_000;
     public const int PollIntervalMs = 2000;
 
     public static string? RequestedVersion(JsonObject request) =>
@@ -123,11 +124,11 @@ internal static class StatelessMcp
     /// response when it ends within <paramref name="direct"/> (the extension lets the server choose), otherwise with a
     /// CreateTaskResult. run answers the call as a JSON-RPC response; its result becomes the task's result, its error
     /// the task's error. Cancelling <paramref name="ct"/> before the answer stops the call.</summary>
-    public static async Task<JsonObject> StartTaskAsync(JsonNode id, string message, Func<CancellationToken, Task<JsonObject?>> run, TimeSpan direct, CancellationToken ct)
+    public static async Task<JsonObject> StartTaskAsync(JsonNode id, string taskId, string message, Func<CancellationToken, Task<JsonObject?>> run, TimeSpan direct, CancellationToken ct)
     {
         Purge();
         var now = DateTimeOffset.UtcNow;
-        var task = new Entry { Id = "free-" + Guid.NewGuid().ToString("N"), Created = now, Updated = now, Message = message, Stop = new CancellationTokenSource() };
+        var task = new Entry { Id = taskId, Created = now, Updated = now, Message = message, Stop = new CancellationTokenSource() };
         var work = Task.Run(async () =>
         {
             string status; JsonObject? result = null, failure = null;
@@ -146,12 +147,12 @@ internal static class StatelessMcp
             }
             lock (task.Gate)
             {
-                if (task.Status == "working")
-                {
-                    task.Status = task.Stop.IsCancellationRequested ? "cancelled" : status;
-                    task.Result = result; task.Failure = failure;
-                    if (task.Status == "completed") task.Message = null;
-                }
+                // Cancelled, but it had ended by itself first: its real result. Otherwise what became of the stop, which may
+                // be that the command could not be confirmed as ended.
+                bool worked = status == "completed" && result?["isError"]?.GetValue<bool>() == false;
+                task.Status = task.Stop.IsCancellationRequested && !worked ? "cancelled" : status;
+                task.Result = result; task.Failure = failure;
+                task.Message = task.Status == "cancelled" ? result?["content"]?[0]?["text"]?.ToString().Trim() : null;
                 task.Updated = DateTimeOffset.UtcNow;
             }
         }, CancellationToken.None);
@@ -167,6 +168,7 @@ internal static class StatelessMcp
             if (task.Failure is not null) response["error"] = task.Failure;
             else response["result"] = task.Result ?? new JsonObject();
             task.Stop.Dispose();
+            Engine.Forget(taskId);
             return response;
         }
         Tasks[task.Id] = task;
@@ -183,16 +185,41 @@ internal static class StatelessMcp
     public static JsonObject? GetTask(string? taskId)
     {
         Purge();
-        return taskId is not null && Tasks.TryGetValue(taskId, out var task) ? Shape(task) : null;
+        if (taskId is null) return null;
+        return Tasks.TryGetValue(taskId, out var task) ? Shape(task) : FromSpool(taskId, Engine.ReadResult(taskId));
     }
 
-    /// <summary>tasks/cancel: stops the command as a cancelled request does; false for an unknown task.</summary>
+    /// <summary>A task this server did not start (it was restarted since), as the spool tells it; null when it does not.</summary>
+    internal static JsonObject? FromSpool(string taskId, RequestStatus status)
+    {
+        if (status.State is not (RequestState.Done or RequestState.Running or RequestState.Queued)) return null;
+        var now = DateTimeOffset.UtcNow;
+        var task = new Entry { Id = taskId, Created = status.SinceUtc is { } since ? new DateTimeOffset(since, TimeSpan.Zero) : now, Updated = now, Message = Strings.TaskRunning(taskId), Stop = new CancellationTokenSource() };
+        if (status.State == RequestState.Done)
+        {
+            var (text, isError) = McpServer.FormatStatus(taskId, status);
+            task.Status = "completed";
+            task.Message = null;
+            task.Result = McpServer.ToolResult(text, isError);
+        }
+        task.Stop.Dispose();
+        return Shape(task);
+    }
+
+    /// <summary>tasks/cancel: stops the command as a cancelled request does; false for an unknown task. The task stays
+    /// "working" until the command has ended: its outcome is then told.</summary>
     public static bool CancelTask(string? taskId)
     {
-        if (taskId is null || !Tasks.TryGetValue(taskId, out var task)) return false;
+        if (taskId is null) return false;
+        if (!Tasks.TryGetValue(taskId, out var task))
+        {
+            if (Engine.ReadResult(taskId).State is not (RequestState.Running or RequestState.Queued)) return false;
+            Engine.RequestStop(taskId);
+            return true;
+        }
         lock (task.Gate)
         {
-            if (task.Status == "working") { task.Status = "cancelled"; task.Updated = DateTimeOffset.UtcNow; }
+            if (task.Status == "working") { task.Message = Strings.TaskStopping; task.Updated = DateTimeOffset.UtcNow; }
         }
         try { task.Stop.Cancel(); } catch (ObjectDisposedException) { } // already ended
         return true;

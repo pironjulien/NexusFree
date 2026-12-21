@@ -30,6 +30,15 @@ internal static class Installer
         string source = Environment.ProcessPath ?? throw new InvalidOperationException("The engine's own path is unknown.");
         string engine = Path.Combine(UserEngineDir, "NexusFree.exe");
 
+        // The SYSTEM side first: this account's engine tells which version is installed, so one that is in place while the
+        // SYSTEM side failed would pass for a finished update, never tried again.
+        if (apply)
+        {
+            Console.WriteLine("=== SYSTEM side ===");
+            await SetupSystemAsync(source, sid);
+            Console.WriteLine($"SYSTEM task '{Engine.TaskName}' configured for this account ({sid}).");
+        }
+
         Console.WriteLine("=== NexusFree engine ===");
         Directory.CreateDirectory(UserEngineDir);
         // Engines of open AI sessions keep running the old file: renamed aside, removed by a later run.
@@ -39,10 +48,6 @@ internal static class Installer
 
         if (apply)
         {
-            Console.WriteLine("=== SYSTEM side ===");
-            await SetupSystemAsync(engine, sid);
-            Console.WriteLine($"SYSTEM task '{Engine.TaskName}' configured for this account ({sid}).");
-
             Console.WriteLine("=== Antigravity plugin ===");
             var (antigravityPlugin, antigravityActivation) = WriteAntigravityPlugin(engine);
             Console.WriteLine($"Antigravity plugin: {antigravityPlugin} ({antigravityActivation})");
@@ -86,6 +91,12 @@ internal static class Installer
             viaFree = await ThroughNexusFreeAsync(command, sid);
             if (viaFree is { ExitCode: Lost }) throw new InstallException("SYSTEM setup through NexusFree ended without an answer.");
         }
+        if (viaFree is { ExitCode: Broken })
+        {
+            // The hourly maintenance: never a prompt out of nowhere. A person who installs again gets it.
+            if (Environment.GetEnvironmentVariable("NEXUS_PACK") is { Length: > 0 }) throw new InstallException("the SYSTEM side of NexusFree no longer works: run its installer by hand, which repairs it after one UAC prompt.");
+            viaFree = null;
+        }
         if (viaFree is not null)
         {
             if (!string.IsNullOrWhiteSpace(viaFree.Output)) Console.WriteLine(viaFree.Output.TrimEnd());
@@ -119,12 +130,13 @@ internal static class Installer
         return process.ExitCode;
     }
 
-    private const int Lost = -2;
+    private const int Lost = -2, Broken = -3;
 
     /// <summary>
     /// The setup sent through the NexusFree already installed for this account (the same protocol as <c>free</c>), or
-    /// null when there is none, or when it authorizes another account. A request that the dispatcher logged as ended
-    /// but never answered comes back with exit code <see cref="Lost"/>.
+    /// null when there is none, or when it authorizes another account. Exit code <see cref="Broken"/> when it is there but
+    /// nothing ran (its task or its dispatcher is missing, or never took the request), <see cref="Lost"/> when the
+    /// dispatcher logged the request as ended but never answered.
     /// </summary>
     private static async Task<CommandResult?> ThroughNexusFreeAsync(string command, string sid)
     {
@@ -133,12 +145,24 @@ internal static class Installer
         // 1.0 had no config.json and accepted every account: usable once, to install this version's restrictions.
         if (File.Exists(config) && Dispatcher.ReadAuthorizedSid(config) != sid) return null;
 
+        try
+        {
+            if (SystemSetup.DispatcherVersion() is null || !SystemTask.Query(Engine.TaskName).Found) return new CommandResult { Id = "none", ExitCode = Broken };
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or UnauthorizedAccessException or IOException) { return new CommandResult { Id = "none", ExitCode = Broken }; }
+
         string id = Engine.NewRequestId();
         using var lost = new CancellationTokenSource();
         Task watch = WatchForLostAnswerAsync(id, lost);
-        CommandResult result = await Engine.ExecuteAsync(command, id, SetupTimeout, asUser: false, lost.Token);
+        CommandResult result = await Engine.ExecuteAsync(command, id, SetupTimeout, asUser: false, keep: false, lost.Token);
         await lost.CancelAsync();
         await watch;
+        if (result.NotStarted) return new CommandResult { Id = id, ExitCode = Broken };
+        if (result.WaitTimedOut && Engine.ReadResult(id).State == RequestState.Queued)
+        {
+            Engine.RequestStop(id); // withdrawn: it must not run after the setup that replaces it
+            return new CommandResult { Id = id, ExitCode = Broken };
+        }
         return result.ExitCode == Engine.CancelledExitCode ? new CommandResult { Id = id, ExitCode = Lost } : result;
     }
 

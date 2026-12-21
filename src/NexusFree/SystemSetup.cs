@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -95,25 +96,44 @@ internal static class SystemSetup
         return identity.User == System || new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
     }
 
+    /// <summary>The version of the installed dispatcher, or null when it is missing.</summary>
+    internal static string? DispatcherVersion()
+    {
+        try { return (FileVersionInfo.GetVersionInfo(Path.Combine(Layout.Installed.InstallDir, "NexusFree.exe")).ProductVersion ?? "").Split('+')[0]; }
+        catch (FileNotFoundException) { return null; }
+    }
+
     /// <summary>
-    /// Copies <paramref name="source"/> over <paramref name="target"/>. A target still running (the dispatcher this very
-    /// setup was sent through, or an AI session's engine) keeps its file: Windows lets a running program be renamed, not
-    /// replaced, so it is renamed aside and removed by a later run once nothing runs it.
+    /// Puts a copy of <paramref name="source"/> in place of <paramref name="target"/>. It is copied beside it first, so a
+    /// copy that fails (disk full, file held by an antivirus) leaves the target as it was. A target still running (the
+    /// dispatcher this very setup was sent through, or an AI session's engine) keeps its file: Windows lets a running
+    /// program be renamed, not replaced, so it is renamed aside, put back should the new one not take its place, and
+    /// removed by a later run once nothing runs it.
     /// </summary>
     internal static void Replace(string source, string target)
     {
         string directory = Path.GetDirectoryName(target)!;
         string name = Path.GetFileName(target);
-        foreach (string old in Directory.EnumerateFiles(directory, name + ".old-*")) TryDelete(old);
-        if (File.Exists(target))
+        foreach (string left in Directory.EnumerateFiles(directory, name + ".old-*").Concat(Directory.EnumerateFiles(directory, name + ".new-*"))) TryDelete(left);
+        string mark = Guid.NewGuid().ToString("N")[..8];
+        string copy = Path.Combine(directory, $"{name}.new-{mark}");
+        try
         {
-            try { File.Delete(target); }
+            File.Copy(source, copy);
+            try { File.Move(copy, target, overwrite: true); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                File.Move(target, Path.Combine(directory, $"{name}.old-{Guid.NewGuid().ToString("N")[..8]}"));
+                string aside = Path.Combine(directory, $"{name}.old-{mark}");
+                File.Move(target, aside);
+                try { File.Move(copy, target); }
+                catch
+                {
+                    File.Move(aside, target);
+                    throw;
+                }
             }
         }
-        File.Copy(source, target);
+        finally { TryDelete(copy); }
     }
 
     /// <summary>

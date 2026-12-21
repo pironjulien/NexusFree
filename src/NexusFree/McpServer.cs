@@ -12,7 +12,7 @@ namespace NexusFree;
 public sealed class McpServer
 {
     public const string ServerName = "nexus-free";
-    public const string ServerVersion = "1.7.0";
+    public const string ServerVersion = "1.7.1";
     public static string? ConfiguredAgent { get; set; }
     public static string CurrentAgent { get; set; } = Journal.UnknownAgent;
     private static readonly HashSet<string> Protocols = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -39,38 +39,35 @@ public sealed class McpServer
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
 
+            // A malformed message (not JSON, a method that is not a string, a key written twice, which is only seen when it
+            // is read) is skipped: it never ends the server.
             JsonObject? request;
+            string? method, key, cancelledKey;
             try
             {
                 request = JsonNode.Parse(line) as JsonObject;
+                if (request?["method"] is not JsonValue methodValue || !methodValue.TryGetValue(out method) || string.IsNullOrEmpty(method)) continue;
+                key = request["id"]?.ToJsonString();
+                // The id as written (1 and "1" are two requests).
+                cancelledKey = method == "notifications/cancelled" && request["params"] is JsonObject notice ? notice["requestId"]?.ToJsonString() : null;
             }
-            catch
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException or FormatException)
             {
                 continue;
             }
 
-            if (request == null) continue;
-
-            // A message whose method is not a string is skipped like any other malformed line: it never ends the server.
-            if (request["method"] is not JsonValue methodValue || !methodValue.TryGetValue(out string? method) || string.IsNullOrEmpty(method)) continue;
-
             if (method == "notifications/cancelled")
             {
-                // The id as written (1 and "1" are two requests).
-                if (request["params"] is JsonObject notice && notice["requestId"] is { } cancelled && inFlight.TryGetValue(cancelled.ToJsonString(), out var target))
+                if (cancelledKey is not null && inFlight.TryGetValue(cancelledKey, out var target))
                 {
                     try { target.Cancel(); } catch (ObjectDisposedException) { } // it has just ended
                 }
                 continue;
             }
-            if (method == "notifications/initialized")
-            {
-                continue;
-            }
+            if (key is null) continue; // any other notification: never answered, and it runs nothing
 
-            string? key = request["id"]?.ToJsonString();
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            if (key != null) inFlight[key] = cancellation;
+            inFlight[key] = cancellation;
 
             _ = Task.Run(async () =>
             {
@@ -82,7 +79,7 @@ public sealed class McpServer
                     // error, instead of leaving the AI app waiting for an answer that never comes.
                     catch (Exception ex) when (ex is InvalidOperationException or FormatException or ArgumentException)
                     {
-                        response = key is null ? null : StatelessMcp.Error(request["id"], -32602, Strings.InvalidRequest);
+                        response = StatelessMcp.Error(request["id"], -32602, Strings.InvalidRequest);
                     }
                     if (response != null && !cancellation.IsCancellationRequested)
                     {
@@ -95,7 +92,7 @@ public sealed class McpServer
                 }
                 finally
                 {
-                    if (key != null) inFlight.TryRemove(new KeyValuePair<string, CancellationTokenSource>(key, cancellation));
+                    inFlight.TryRemove(new KeyValuePair<string, CancellationTokenSource>(key, cancellation));
                     cancellation.Dispose();
                 }
             }, CancellationToken.None);
@@ -171,7 +168,7 @@ public sealed class McpServer
     }
 
     /// <summary>What a task runs for a <c>free</c> call: the call as an initialize-era request (replaced in tests).</summary>
-    internal static Func<JsonObject, CancellationToken, Task<JsonObject?>> BackgroundCall = (call, stop) => HandleCoreAsync(call, stop, toEnd: true);
+    internal static Func<JsonObject, string, CancellationToken, Task<JsonObject?>> BackgroundCall = (call, taskId, stop) => HandleCoreAsync(call, stop, taskId);
 
     /// <summary>How long a <c>free</c> call that may become a task is waited for first: a command that ends within it
     /// (three out of four on a real PC) is answered at once, with no task to come back to.</summary>
@@ -196,17 +193,19 @@ public sealed class McpServer
         else if (method == "tasks/get")
             response = StatelessMcp.GetTask(req["params"]?["taskId"]?.ToString()) is { } shape
                 ? new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(), ["result"] = shape }
-                : StatelessMcp.Error(id, -32602, "Unknown or expired task");
+                : StatelessMcp.Error(id, -32602, Strings.UnknownTask);
         else if (method == "tasks/cancel")
             response = StatelessMcp.CancelTask(req["params"]?["taskId"]?.ToString())
                 ? new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(), ["result"] = new JsonObject() }
-                : StatelessMcp.Error(id, -32602, "Unknown or expired task");
+                : StatelessMcp.Error(id, -32602, Strings.UnknownTask);
         else if (method == "tools/call" && StatelessMcp.TasksAllowed(req) && req["params"]?["name"]?.ToString() is "free" or "nexus_free_exec")
         {
             // A short command is answered here; a longer one goes on as a task, whose outcome tasks/get gives.
             var call = (JsonObject)req.DeepClone();
             (call["params"] as JsonObject)?.Remove("_meta");
-            response = await StatelessMcp.StartTaskAsync(id, Strings.TaskRunning, stop => BackgroundCall(call, stop), DirectAnswer, ct);
+            // The task's id is the request's: after a restart of this server, the spool still tells what became of it.
+            string taskId = Engine.NewRequestId();
+            response = await StatelessMcp.StartTaskAsync(id, taskId, Strings.TaskRunning(taskId), stop => BackgroundCall(call, taskId, stop), DirectAnswer, ct);
         }
         else
             response = await HandleCoreAsync(req, ct);
@@ -214,7 +213,7 @@ public sealed class McpServer
         return response;
     }
 
-    private static async Task<JsonObject?> HandleCoreAsync(JsonObject req, CancellationToken ct, bool toEnd = false)
+    private static async Task<JsonObject?> HandleCoreAsync(JsonObject req, CancellationToken ct, string? taskId = null)
     {
         string? method = req["method"]?.GetValue<string>();
         var id = req["id"];
@@ -287,14 +286,13 @@ public sealed class McpServer
                 if (toolName == "free" || toolName == "nexus_free_exec")
                 {
                     // An argument it does not know is never dropped in silence: "asUser" would run under SYSTEM.
-                    if (args.FirstOrDefault(a => a.Key is not ("command" or "as_user" or "timeout_seconds")).Key is { } unknown)
-                        throw new ArgumentException(Strings.UnknownToolArgument(unknown));
+                    RefuseUnknown(args, "command", "as_user", "timeout_seconds");
                     string command = args["command"]?.GetValue<string>() ?? "";
                     int timeout = args["timeout_seconds"]?.GetValue<int>() ?? 600;
 
                     bool asUser = args["as_user"]?.GetValue<bool>() ?? false;
 
-                    var res = toEnd ? await Engine.ExecuteToEndAsync(command, asUser, ct) : await Engine.ExecuteAsync(command, timeout, asUser, ct);
+                    var res = taskId is not null ? await Engine.ExecuteToEndAsync(command, taskId, asUser, ct) : await Engine.ExecuteAsync(command, timeout, asUser, ct);
                     sw.Stop();
                     isError = !res.Success;
                     resultText = FormatResult(res);
@@ -303,6 +301,7 @@ public sealed class McpServer
                 }
                 else if (toolName == "free_result")
                 {
+                    RefuseUnknown(args, "id");
                     string requestId = (args["id"]?.GetValue<string>() ?? "").Trim();
                     var status = Engine.ReadResult(requestId);
                     sw.Stop();
@@ -311,6 +310,7 @@ public sealed class McpServer
                 }
                 else if (toolName == "free_status")
                 {
+                    RefuseUnknown(args, "id");
                     string? requestId = args["id"]?.GetValue<string>()?.Trim();
                     if (string.IsNullOrEmpty(requestId)) requestId = null;
                     if (requestId is not null && !Engine.IsRequestId(requestId))
@@ -349,16 +349,7 @@ public sealed class McpServer
             {
                 ["jsonrpc"] = "2.0",
                 ["id"] = id?.DeepClone(),
-                ["result"] = new JsonObject
-                {
-                    ["content"] = new JsonArray(
-                        new JsonObject
-                        {
-                            ["type"] = "text",
-                            ["text"] = resultText
-                        }),
-                    ["isError"] = isError
-                }
+                ["result"] = ToolResult(resultText, isError)
             };
         }
 
@@ -372,6 +363,18 @@ public sealed class McpServer
                 ["message"] = Strings.UnsupportedMethod(method)
             }
         };
+    }
+
+    internal static JsonObject ToolResult(string text, bool isError) => new()
+    {
+        ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text }),
+        ["isError"] = isError,
+    };
+
+    private static void RefuseUnknown(JsonObject args, params string[] known)
+    {
+        foreach (var (name, _) in args)
+            if (!known.Contains(name)) throw new ArgumentException(Strings.UnknownToolArgument(name, string.Join(", ", known)));
     }
 
     /// <summary>The annotations of a tool that runs nothing: an AI app may call it without asking its user.</summary>
@@ -425,7 +428,8 @@ public sealed class McpServer
                             ["description"] = Strings.ResultIdDescription
                         }
                     },
-                    ["required"] = new JsonArray("id")
+                    ["required"] = new JsonArray("id"),
+                    ["additionalProperties"] = false
                 }
             },
             new JsonObject
@@ -443,7 +447,8 @@ public sealed class McpServer
                             ["type"] = "string",
                             ["description"] = Strings.StatusIdDescription
                         }
-                    }
+                    },
+                    ["additionalProperties"] = false
                 }
             });
     }
