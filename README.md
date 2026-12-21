@@ -49,8 +49,10 @@ after a single elevation at install time.
 ## 🧰 Tools
 
 - `free(command, timeout_seconds=600)`: runs a PowerShell command line under `SYSTEM` and returns its exit code and
-  output (stdout, then stderr). Cancelling the call stops the command and the processes it started; a wait that times
-  out leaves it running, 24 hours at most.
+  output, standard error apart. The exit code is the real one of the last program run (an installer's 3010 stays 3010),
+  and a command that ends with 0 after writing to standard error says so. Cancelling the call stops the command and the processes it started; a wait that times
+  out leaves it running, 24 hours at most. In an app with MCP background tasks (Claude Code), a command that ends within
+  10 seconds is answered directly; a longer one goes on as a task that ends with the command.
 - `free_result(id)`: after a wait that timed out, the result of that request by its id (kept 24 hours), or its state
   while it still runs. Runs nothing.
 - `free_status(id?)`: whether the `SYSTEM` task and the spool are installed, with the last lines of the `SYSTEM` log,
@@ -65,7 +67,7 @@ after a single elevation at install time.
 - `%USERPROFILE%\.nexus\journal\free\<agent>\<YYYY-MM>.jsonl`, the Nexus tools' shared journal: one line per tool
   call, the request id as `appel`, the executable but never the command. A wait that times out is `~` (`délai
   dépassé`), not a failure: the command keeps running, and the `free_result` call that reads its end journals its real
-  outcome. A client other than Claude, Codex or Antigravity is journaled as `unknown`; `NEXUS_JOURNAL=0` turns it off.
+  outcome. `--exec` and `--result` are journaled too, under `NEXUS_AGENT` or `unknown`. A client other than Claude, Codex or Antigravity is journaled as `unknown`; `NEXUS_JOURNAL=0` turns it off.
 
 ## 🚀 Install
 

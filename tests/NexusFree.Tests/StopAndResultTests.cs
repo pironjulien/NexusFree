@@ -396,6 +396,56 @@ public sealed class StopAndResultTests : IDisposable
         Assert.DoesNotContain("\"id\":1", written, StringComparison.Ordinal); // a cancelled request is not answered
     }
 
+    /// <summary>A background task ended as failed at the wait's limit while its command was still running. It now follows
+    /// the command to its end, and gives up only on a request nobody holds or takes.</summary>
+    [Fact]
+    public async Task A_Followed_Command_Is_Waited_For_To_Its_End()
+    {
+        TimeSpan slice = TimeSpan.FromMilliseconds(200);
+        Task<CommandResult> Follow(string id, TimeSpan queueLimit) => Engine.FollowAsync(Inbox, Outbox, id, slice, queueLimit, TimeSpan.FromSeconds(1), Token);
+
+        string id = Engine.NewRequestId();
+        string request = Request(id, "Start-Sleep -Seconds 3; 'the end'");
+        Task<int> run = DispatcherFor(request).RunAsync();
+        var result = await Follow(id, TimeSpan.FromSeconds(30)).WaitAsync(TimeSpan.FromSeconds(30), Token);
+        Assert.True(result.Success);
+        Assert.Contains("the end", result.Output, StringComparison.Ordinal);
+        await run;
+
+        // Neither answered, nor running, nor waiting: its dispatcher was interrupted.
+        string lost = Engine.NewRequestId();
+        result = await Follow(lost, TimeSpan.FromSeconds(30)).WaitAsync(TimeSpan.FromSeconds(10), Token);
+        Assert.False(result.WaitTimedOut);
+        Assert.Equal(Strings.Interrupted(lost), result.Error);
+
+        // Never taken: said as such, still waiting.
+        string queued = Engine.NewRequestId();
+        Request(queued, "'x'");
+        result = await Follow(queued, TimeSpan.Zero).WaitAsync(TimeSpan.FromSeconds(10), Token);
+        Assert.True(result.WaitTimedOut);
+        Assert.Equal(Strings.StillQueued(queued), result.Error);
+    }
+
+    /// <summary>The marker held by another instance that lost the race for the request: it was then missing for the
+    /// whole command, whose caller read "unknown".</summary>
+    [Fact]
+    public async Task The_Running_Marker_Is_Taken_Back_After_A_Race()
+    {
+        string id = Engine.NewRequestId();
+        string request = Request(id, LongCommandWithChild());
+        var other = new FileStream(Path.Combine(Outbox, id + Engine.RunningExtension), FileMode.Create, FileAccess.Write, FileShare.Read, 1, FileOptions.DeleteOnClose);
+        Task<int> run = DispatcherFor(request).RunAsync();
+        await other.DisposeAsync();
+        int child = await ChildStartedAsync();
+        try { Assert.Equal(RequestState.Running, Engine.ReadResult(Inbox, Outbox, id).State); }
+        finally
+        {
+            File.WriteAllBytes(Path.Combine(Inbox, id + Engine.CancelExtension), []);
+            await run.WaitAsync(TimeSpan.FromSeconds(30), Token);
+            EndLeftover(child);
+        }
+    }
+
     [Fact]
     public async Task FreeResult_Is_Listed_And_Refuses_What_Is_Not_A_Request_Id()
     {

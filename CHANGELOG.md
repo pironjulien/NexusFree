@@ -5,6 +5,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.9] - 2026-12-21
+
+### Changed
+- In an app with MCP background tasks (Claude Code), a command that ends within 10 seconds is answered directly instead
+  of becoming a task to come back to. A longer one still goes on in the background.
+- Standard error is shown apart, after the output, under `[Standard error]`.
+- `free_result` and `free_status` are declared read-only (`readOnlyHint`), so an AI app can call them without asking.
+
+### Fixed
+- The real exit code of the last program comes back. PowerShell reduced it to 0 or 1: an installer that answered 3010
+  ("succeeded, restart needed") looked like a plain failure. 3010 and 1641 are now explained in the answer.
+- A command whose first step failed and whose last step worked came back as an unmarked success. The exit code stays
+  0, and the answer now warns that the command wrote to standard error.
+- A background task no longer ends as failed after 10 minutes while its command is still running: it ends with the
+  command. If the `SYSTEM` task is interrupted, it says so instead of waiting.
+- A command could be shown as unknown while it ran, when two dispatchers met on the same request.
+- `NexusFree.exe --exec` and `--result` are written to the shared journal: programs that elevate this way left no line.
+- A request with a field of the wrong type gets an error instead of no answer at all.
+
 ## [1.6.8] - 2026-12-15
 
 ### Fixed
@@ -372,7 +391,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.8...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.9...HEAD
+[1.6.9]: https://github.com/pironjulien/NexusFree/compare/v1.6.8...v1.6.9
 [1.6.8]: https://github.com/pironjulien/NexusFree/compare/v1.6.7...v1.6.8
 [1.6.7]: https://github.com/pironjulien/NexusFree/compare/v1.6.6...v1.6.7
 [1.6.6]: https://github.com/pironjulien/NexusFree/compare/v1.6.5...v1.6.6

@@ -17,6 +17,10 @@ public sealed class CommandResult
     public int ExitCode { get; init; }
     public string Output { get; init; } = "";
     public string Error { get; init; } = "";
+
+    /// <summary>Where standard error starts in <see cref="Output"/> (standard output, then standard error), or -1 when
+    /// the command wrote nothing there.</summary>
+    public int ErrorOutputAt { get; init; } = -1;
     public string Started { get; init; } = "";
     public string Finished { get; init; } = "";
 
@@ -188,6 +192,41 @@ public sealed class Engine
     public static Task<CommandResult> ExecuteAsync(string command, int timeoutSeconds = 600, CancellationToken stop = default) =>
         ExecuteAsync(command, NewRequestId(), TimeSpan.FromSeconds(timeoutSeconds), CancellationToken.None, stop);
 
+    /// <summary>Runs <paramref name="command"/> and waits for its end however long it takes (<see cref="Dispatcher.CommandLimit"/>
+    /// at most): for a background task, whose caller is not held by the wait.</summary>
+    internal static async Task<CommandResult> ExecuteToEndAsync(string command, CancellationToken stop)
+    {
+        string id = NewRequestId();
+        CommandResult first = await ExecuteAsync(command, id, FollowSlice, CancellationToken.None, stop);
+        return first.WaitTimedOut ? await FollowAsync(InboxDir, OutboxDir, id, FollowSlice, QueueLimit, StopGrace, stop) : first;
+    }
+
+    /// <summary>How long each wait of <see cref="FollowAsync"/> lasts before it looks at where the request is.</summary>
+    internal static readonly TimeSpan FollowSlice = TimeSpan.FromSeconds(15);
+
+    /// <summary>How long a request may stay in the inbox before its caller is told that it still waits.</summary>
+    internal static readonly TimeSpan QueueLimit = TimeSpan.FromMinutes(10);
+
+    /// <summary>Waits for the answer to <paramref name="id"/> as long as its command runs. It ends without one only when
+    /// no dispatcher holds the request any more (its SYSTEM task was interrupted) or none took it within
+    /// <paramref name="queueLimit"/>.</summary>
+    internal static async Task<CommandResult> FollowAsync(string inboxDir, string outboxDir, string id, TimeSpan slice, TimeSpan queueLimit, TimeSpan grace, CancellationToken stop)
+    {
+        DateTime queuedUntil = DateTime.UtcNow + queueLimit;
+        int unknown = 0;
+        while (true)
+        {
+            CommandResult result = await WaitOrStopAsync(inboxDir, outboxDir, id, slice, grace, CancellationToken.None, stop);
+            if (!result.WaitTimedOut) return result;
+            RequestState state = ReadResult(inboxDir, outboxDir, id).State;
+            if (state == RequestState.Queued && DateTime.UtcNow >= queuedUntil)
+                return new CommandResult { Id = id, ExitCode = result.ExitCode, WaitTimedOut = true, Error = Strings.StillQueued(id) };
+            // Twice in a row: a request between two states is never taken for an interrupted one.
+            unknown = state == RequestState.Unknown ? unknown + 1 : 0;
+            if (unknown >= 2) return new CommandResult { Id = id, ExitCode = 1, Error = Strings.Interrupted(id) };
+        }
+    }
+
     /// <summary>Drops request <paramref name="id"/> in the inbox, starts the SYSTEM task and waits for its answer.
     /// <paramref name="ct"/> only abandons the wait; <paramref name="stop"/> stops the command.</summary>
     internal static async Task<CommandResult> ExecuteAsync(string command, string id, TimeSpan timeout, CancellationToken ct, CancellationToken stop = default)
@@ -346,6 +385,7 @@ public sealed class Engine
             Error = stopped ? Strings.Stopped
                 : node["limitReached"]?.GetValue<bool>() == true ? Strings.LimitReached(Dispatcher.LimitText(Dispatcher.CommandLimit))
                 : node["error"]?.ToString() ?? "",
+            ErrorOutputAt = node["errorOutputAt"]?.GetValue<int>() ?? -1,
             Started = node["started"]?.ToString() ?? "",
             Finished = node["finished"]?.ToString() ?? "",
             Stopped = stopped,

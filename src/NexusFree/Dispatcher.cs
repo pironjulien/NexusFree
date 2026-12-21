@@ -35,6 +35,21 @@ internal sealed class Dispatcher
         + "$out = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), $utf8); $out.AutoFlush = $true; [Console]::SetOut($out); "
         + "$err = [IO.StreamWriter]::new([Console]::OpenStandardError(), $utf8); $err.AutoFlush = $true; [Console]::SetError($err) }; ";
 
+    /// <summary>
+    /// Added after the command, whose exit code PowerShell alone would reduce to 0 or 1: an installer's 3010 ("done,
+    /// restart needed") came back as 1. Reached only when the command ends by itself without its own <c>exit</c>, and
+    /// does something only when its last statement failed: the native program's code is passed on, unless the failure
+    /// is that statement's own PowerShell error (then 1, as before: <c>$LASTEXITCODE</c> would be an earlier program's).
+    /// The error is located against the last statement of <paramref name="ast"/>, the parsed command, this one excluded.
+    /// Two line breaks first: they end a trailing comment and a trailing backtick.
+    /// </summary>
+    private static string Epilogue(string ast) =>
+        "\n\nif (-not $?) { Set-StrictMode -Off; $nfLast = " + ast + ".EndBlock.Statements; $nfLast = $nfLast[$nfLast.Count - 2].Extent; "
+        + "$nfError = if ($Error.Count) { $Error[0] }; $nfAt = $nfError.InvocationInfo; "
+        + "if ($LASTEXITCODE -and (-not $nfError -or $nfError.FullyQualifiedErrorId -like 'NativeCommandError*' -or $nfAt.ScriptName -like '*.ps1' "
+        + "-or $nfAt.ScriptLineNumber -lt $nfLast.StartLineNumber "
+        + "-or ($nfAt.ScriptLineNumber -eq $nfLast.StartLineNumber -and $nfAt.OffsetInLine -lt $nfLast.StartColumnNumber))) { exit $LASTEXITCODE }; exit 1 }";
+
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 
     /// <summary>The longest a command may run. The SYSTEM task itself has no time limit any more (its 30 minutes ended
@@ -209,7 +224,7 @@ internal sealed class Dispatcher
         string staged = Path.Combine(_staging, id + ".json");
         string stopRequest = Path.Combine(_inbox, id + Engine.CancelExtension);
         // Held from before the request leaves the inbox until after its answer: its caller reads "running" from it.
-        using FileStream? running = HoldRunningMarker(id);
+        FileStream? marker = HoldRunningMarker(id);
         try
         {
             // Out of the inbox first: the authorized account can no longer change or replace it.
@@ -219,15 +234,25 @@ internal sealed class Dispatcher
         {
             // Another dispatcher instance took it (the task runs instances in parallel), its caller withdrew it, or it
             // is still being written.
+            marker?.Dispose();
             Log($"Could not move {Path.GetFileName(request)} to staging ({ex.GetType().Name}): {ex.Message}", "ERROR");
             return;
         }
+        // Held by another instance that lost the race for this request, and lets go of it at once: taken then, or the
+        // command would run while its caller reads "interrupted".
+        for (int attempt = 0; marker is null && attempt < 40; attempt++)
+        {
+            await Task.Delay(25);
+            marker = HoldRunningMarker(id);
+        }
+        using FileStream? running = marker;
 
         DateTimeOffset started = DateTimeOffset.Now;
         bool success = false, stopped = false, limitReached = false;
         string script = Path.Combine(_staging, id + ".ps1");
         int exitCode = 1;
         string output = "", error = "";
+        int errorOutputAt = -1;
         try
         {
             string owner = OwnerOf(staged);
@@ -248,7 +273,7 @@ internal sealed class Dispatcher
             {
                 Log($"Running request {id}");
                 var clock = Stopwatch.StartNew();
-                (exitCode, output, stopped) = await RunCommandAsync(command, () =>
+                (exitCode, output, stopped, errorOutputAt) = await RunCommandAsync(command, () =>
                 {
                     if (StopRequested(stopRequest)) return true;
                     return limitReached = clock.Elapsed >= _commandLimit;
@@ -283,7 +308,7 @@ internal sealed class Dispatcher
         }
         finally
         {
-            WriteAnswer(id, success, exitCode, output, error, started, DateTimeOffset.Now, stopped, limitReached);
+            WriteAnswer(id, success, exitCode, output, error, started, DateTimeOffset.Now, stopped, limitReached, errorOutputAt);
             TryDelete(staged);
             TryDelete(script);
             TryDelete(stopRequest);
@@ -341,16 +366,18 @@ internal sealed class Dispatcher
 
     /// <summary>Runs the command in PowerShell (encoded, so quotes reach it unchanged) and returns its exit code and
     /// its output, standard output then standard error. When <paramref name="stopRequested"/> turns true while it runs,
-    /// its whole process tree is ended and what it wrote until then is returned, marked as stopped.</summary>
-    internal async Task<(int ExitCode, string Output, bool Stopped)> RunCommandAsync(string command, Func<bool>? stopRequested = null, string? scriptFile = null)
+    /// its whole process tree is ended and what it wrote until then is returned, marked as stopped.
+    /// ErrorOutputAt is where standard error starts in the output, -1 when the command wrote nothing there.</summary>
+    internal async Task<(int ExitCode, string Output, bool Stopped, int ErrorOutputAt)> RunCommandAsync(string command, Func<bool>? stopRequested = null, string? scriptFile = null)
     {
-        string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(Prelude + command));
+        string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(Prelude + command + Epilogue("$MyInvocation.MyCommand.ScriptBlock.Ast")));
         // A command too long for a command line (about 12,000 characters once encoded) is written to scriptFile, in
         // staging (SYSTEM and Administrators only), and run from there in the same way: same scope, same exit code.
         if (scriptFile is not null && encoded.Length + _shell.Length + 128 > CommandLineLimit)
         {
-            File.WriteAllText(scriptFile, command, Utf8NoBom);
             string literal = scriptFile.Replace("'", "''", StringComparison.Ordinal);
+            string ast = $"[Management.Automation.Language.Parser]::ParseInput([IO.File]::ReadAllText('{literal}', [Text.Encoding]::UTF8), [ref]$null, [ref]$null)";
+            File.WriteAllText(scriptFile, command + Epilogue(ast), Utf8NoBom);
             encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(Prelude + $"Invoke-Expression ([IO.File]::ReadAllText('{literal}', [Text.Encoding]::UTF8))"));
         }
 
@@ -388,7 +415,8 @@ internal sealed class Dispatcher
         string outText = DecodeOutput(stdout.Snapshot(), OemEncoding(), AnsiEncoding());
         string errText = DecodeOutput(stderr.Snapshot(), OemEncoding(), AnsiEncoding());
         string output = outText.Length > 0 && errText.Length > 0 ? outText + "\n" + errText : outText.Length > 0 ? outText : errText;
-        return (process.ExitCode, output, stopped);
+        int errorOutputAt = string.IsNullOrWhiteSpace(errText) ? -1 : output.Length - errText.Length;
+        return (process.ExitCode, output, stopped, errorOutputAt);
     }
 
     /// <summary>The system's OEM code page: the console's, written by most native programs (sc.exe, dism, netsh...).</summary>
@@ -456,7 +484,7 @@ internal sealed class Dispatcher
         ? limit.TotalHours.ToString("0.#", CultureInfo.InvariantCulture) + " h"
         : limit.TotalSeconds.ToString("0.#", CultureInfo.InvariantCulture) + " s";
 
-    internal void WriteAnswer(string id, bool success, int exitCode, string output, string error, DateTimeOffset started, DateTimeOffset finished, bool stopped = false, bool limitReached = false)
+    internal void WriteAnswer(string id, bool success, int exitCode, string output, string error, DateTimeOffset started, DateTimeOffset finished, bool stopped = false, bool limitReached = false, int errorOutputAt = -1)
     {
         var answer = new JsonObject
         {
@@ -470,6 +498,8 @@ internal sealed class Dispatcher
         };
         if (stopped) answer["stopped"] = true;
         if (limitReached) answer["limitReached"] = true;
+        // "output" stays whole: an engine of an earlier version, still open in an AI session, reads it as before.
+        if (errorOutputAt >= 0) answer["errorOutputAt"] = errorOutputAt;
         string final = Path.Combine(_outbox, id + ".json");
         string temporary = final + ".tmp";
         try

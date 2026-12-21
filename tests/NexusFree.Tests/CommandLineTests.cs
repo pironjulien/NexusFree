@@ -25,6 +25,23 @@ public sealed class CommandLineTests
     [InlineData("--mcp --agent", "--agent")]
     public void An_unknown_argument_is_named(string line, string expected) => Assert.Equal(expected, Program.UnknownArgument(Split(line)));
 
+    /// <summary>Programs that elevate through the command line left no line in the shared journal.</summary>
+    [Fact]
+    public async Task Result_and_exec_are_journaled_from_the_command_line()
+    {
+        string previous = McpServer.CurrentAgent;
+        string id = Engine.NewRequestId();
+        try
+        {
+            Assert.Equal(1, Program.ShowResult(id));
+            Assert.Equal(1, await Program.ExecAsync(" ")); // refused before anything is sent: nothing is elevated
+        }
+        finally { McpServer.CurrentAgent = previous; }
+        var lines = File.ReadLines(Path.Combine(TestEnvironment.JournalHome, "free", Journal.UnknownAgent, $"{DateTime.UtcNow:yyyy-MM}.jsonl")).ToArray();
+        Assert.Contains(lines, l => l.Contains(id, StringComparison.Ordinal) && l.Contains("\"free_result\"", StringComparison.Ordinal));
+        Assert.Contains("\"action\":\"free\"", lines[^1], StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Help_answers_at_once_instead_of_waiting_on_stdin()
     {

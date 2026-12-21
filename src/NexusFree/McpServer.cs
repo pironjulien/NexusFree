@@ -12,7 +12,7 @@ namespace NexusFree;
 public sealed class McpServer
 {
     public const string ServerName = "nexus-free";
-    public const string ServerVersion = "1.6.8";
+    public const string ServerVersion = "1.6.9";
     public static string? ConfiguredAgent { get; set; }
     public static string CurrentAgent { get; set; } = Journal.UnknownAgent;
     private static readonly HashSet<string> Protocols = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -76,7 +76,14 @@ public sealed class McpServer
             {
                 try
                 {
-                    var response = await handle(request, cancellation.Token);
+                    JsonObject? response;
+                    try { response = await handle(request, cancellation.Token); }
+                    // A field of the wrong type (params that is a list, a tool name that is a number): answered as an
+                    // error, instead of leaving the AI app waiting for an answer that never comes.
+                    catch (Exception ex) when (ex is InvalidOperationException or FormatException or ArgumentException)
+                    {
+                        response = key is null ? null : StatelessMcp.Error(request["id"], -32602, Strings.InvalidRequest);
+                    }
                     if (response != null && !cancellation.IsCancellationRequested)
                     {
                         string json = response.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
@@ -100,9 +107,18 @@ public sealed class McpServer
     {
         var sb = new StringBuilder();
         sb.AppendLine(Strings.ExitCodeLine(res.ExitCode));
-        if (!string.IsNullOrWhiteSpace(res.Output))
+        if (res.ExitCode is 3010 or 1641) sb.AppendLine(Strings.RestartCode(res.ExitCode));
+        bool wroteErrors = res.ErrorOutputAt >= 0 && res.ErrorOutputAt < res.Output.Length;
+        if (wroteErrors && res.Success) sb.AppendLine(Strings.ErrorOutputWarning);
+        string output = wroteErrors ? res.Output[..res.ErrorOutputAt] : res.Output;
+        if (!string.IsNullOrWhiteSpace(output))
         {
-            sb.AppendLine(res.Output.TrimEnd());
+            sb.AppendLine(output.TrimEnd());
+        }
+        if (wroteErrors)
+        {
+            sb.AppendLine(Strings.ErrorOutputHeader);
+            sb.AppendLine(res.Output[res.ErrorOutputAt..].Trim());
         }
         if (!string.IsNullOrWhiteSpace(res.Error))
         {
@@ -155,7 +171,11 @@ public sealed class McpServer
     }
 
     /// <summary>What a task runs for a <c>free</c> call: the call as an initialize-era request (replaced in tests).</summary>
-    internal static Func<JsonObject, CancellationToken, Task<JsonObject?>> BackgroundCall = HandleCoreAsync;
+    internal static Func<JsonObject, CancellationToken, Task<JsonObject?>> BackgroundCall = (call, stop) => HandleCoreAsync(call, stop, toEnd: true);
+
+    /// <summary>How long a <c>free</c> call that may become a task is waited for first: a command that ends within it
+    /// (three out of four on a real PC) is answered at once, with no task to come back to.</summary>
+    internal static TimeSpan DirectAnswer = TimeSpan.FromSeconds(10);
 
     /// <summary>One request, of either era: a request naming MCP 2026-07-28 in its _meta is answered statelessly
     /// (StatelessMcp), the others as before.</summary>
@@ -183,15 +203,10 @@ public sealed class McpServer
                 : StatelessMcp.Error(id, -32602, "Unknown or expired task");
         else if (method == "tools/call" && StatelessMcp.TasksAllowed(req) && req["params"]?["name"]?.ToString() is "free" or "nexus_free_exec")
         {
-            // The command runs as a task: the call returns at once, tasks/get gives its outcome.
+            // A short command is answered here; a longer one goes on as a task, whose outcome tasks/get gives.
             var call = (JsonObject)req.DeepClone();
             (call["params"] as JsonObject)?.Remove("_meta");
-            response = new JsonObject
-            {
-                ["jsonrpc"] = "2.0",
-                ["id"] = id.DeepClone(),
-                ["result"] = StatelessMcp.StartTask(Strings.TaskRunning, stop => BackgroundCall(call, stop)),
-            };
+            response = await StatelessMcp.StartTaskAsync(id, Strings.TaskRunning, stop => BackgroundCall(call, stop), DirectAnswer, ct);
         }
         else
             response = await HandleCoreAsync(req, ct);
@@ -199,7 +214,7 @@ public sealed class McpServer
         return response;
     }
 
-    private static async Task<JsonObject?> HandleCoreAsync(JsonObject req, CancellationToken ct)
+    private static async Task<JsonObject?> HandleCoreAsync(JsonObject req, CancellationToken ct, bool toEnd = false)
     {
         string? method = req["method"]?.GetValue<string>();
         var id = req["id"];
@@ -274,7 +289,7 @@ public sealed class McpServer
                     string command = args["command"]?.GetValue<string>() ?? "";
                     int timeout = args["timeout_seconds"]?.GetValue<int>() ?? 600;
 
-                    var res = await Engine.ExecuteAsync(command, timeout, ct);
+                    var res = toEnd ? await Engine.ExecuteToEndAsync(command, ct) : await Engine.ExecuteAsync(command, timeout, ct);
                     sw.Stop();
                     isError = !res.Success;
                     resultText = FormatResult(res);
@@ -354,6 +369,9 @@ public sealed class McpServer
         };
     }
 
+    /// <summary>The annotations of a tool that runs nothing: an AI app may call it without asking its user.</summary>
+    private static JsonObject ReadOnly() => new() { ["readOnlyHint"] = true, ["openWorldHint"] = false };
+
     private static JsonArray GetToolsSchema()
     {
         return new JsonArray(
@@ -384,6 +402,7 @@ public sealed class McpServer
             {
                 ["name"] = "free_result",
                 ["description"] = Strings.ResultDescription,
+                ["annotations"] = ReadOnly(),
                 ["inputSchema"] = new JsonObject
                 {
                     ["type"] = "object",
@@ -402,6 +421,7 @@ public sealed class McpServer
             {
                 ["name"] = "free_status",
                 ["description"] = Strings.StatusDescription,
+                ["annotations"] = ReadOnly(),
                 ["inputSchema"] = new JsonObject
                 {
                     ["type"] = "object",

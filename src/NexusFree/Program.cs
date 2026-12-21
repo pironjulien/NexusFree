@@ -71,42 +71,59 @@ public static class Program
         int execIndex = Array.IndexOf(args, "--exec");
         if (execIndex >= 0 && execIndex + 1 < args.Length)
         {
-            string cmd = args[execIndex + 1];
-            // Ctrl+C stops the SYSTEM command too, instead of leaving it running without anyone to read it.
-            using var stop = new CancellationTokenSource();
-            Console.CancelKeyPress += (_, e) =>
-            {
-                e.Cancel = true;
-                try { stop.Cancel(); } catch (ObjectDisposedException) { }
-            };
-            var res = await Engine.ExecuteAsync(cmd, stop: stop.Token);
-            Console.WriteLine(res.Output);
-            if (!string.IsNullOrWhiteSpace(res.Error))
-            {
-                Console.Error.WriteLine(res.Error);
-            }
-            return res.ExitCode;
+            return await ExecAsync(args[execIndex + 1]);
         }
 
         int resultIndex = Array.IndexOf(args, "--result");
         if (resultIndex >= 0 && resultIndex + 1 < args.Length)
         {
-            string requestId = args[resultIndex + 1];
-            var status = Engine.ReadResult(requestId);
-            var (text, isError) = McpServer.FormatStatus(requestId, status);
-            (isError ? Console.Error : Console.Out).WriteLine(text.TrimEnd());
-            return status.State switch
-            {
-                RequestState.Done => status.Result!.ExitCode,
-                RequestState.Running or RequestState.Queued => StillActive,
-                _ => 1,
-            };
+            return ShowResult(args[resultIndex + 1]);
         }
 
         // Default, or with --mcp: stdio MCP server, which lives as long as its AI session, updates included (a native
         // image: renaming its file aside for an update never takes anything from a running engine).
         await McpServer.RunStdioAsync();
         return 0;
+    }
+
+    /// <summary><c>--exec</c>: runs one command elevated, prints its output and returns its exit code.</summary>
+    internal static async Task<int> ExecAsync(string cmd)
+    {
+        // Ctrl+C stops the SYSTEM command too, instead of leaving it running without anyone to read it.
+        using var stop = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) =>
+        {
+            e.Cancel = true;
+            try { stop.Cancel(); } catch (ObjectDisposedException) { }
+        };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var res = await Engine.ExecuteAsync(cmd, stop: stop.Token);
+        // Journaled like a tool call: other programs (NexusWindows, maintenance scripts) elevate this way.
+        McpServer.CurrentAgent = Journal.IdentifyAgent(null);
+        McpServer.JournalFree(cmd, res, clock.Elapsed.TotalMilliseconds);
+        Console.WriteLine(res.Output);
+        if (!string.IsNullOrWhiteSpace(res.Error))
+        {
+            Console.Error.WriteLine(res.Error);
+        }
+        return res.ExitCode;
+    }
+
+    /// <summary><c>--result</c>: prints the result, or the state, of a request.</summary>
+    internal static int ShowResult(string requestId)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var status = Engine.ReadResult(requestId);
+        var (text, isError) = McpServer.FormatStatus(requestId, status);
+        McpServer.CurrentAgent = Journal.IdentifyAgent(null);
+        McpServer.JournalResult(requestId, status, text, clock.Elapsed.TotalMilliseconds);
+        (isError ? Console.Error : Console.Out).WriteLine(text.TrimEnd());
+        return status.State switch
+        {
+            RequestState.Done => status.Result!.ExitCode,
+            RequestState.Running or RequestState.Queued => StillActive,
+            _ => 1,
+        };
     }
 
     internal const string Usage = """

@@ -20,10 +20,10 @@ internal static class Strings
         "Direct route for any Windows command, binary or script that needs Administrator / SYSTEM elevation, without a UAC prompt. The choice depends on the privileges needed, not on the command's name. Runs the requested operation; no non-elevated attempt and no free_status call are needed first.";
 
     internal static string CommandDescription =>
-        "The PowerShell 7 (pwsh) command to run with SYSTEM elevation; it is never cmd. Call a program with & \"C:\\path\\tool.exe\" args. & is not a cmd chain (it starts a background job): use ; or if ($?). Avoid nested powershell -Command \"...$...\" (pwsh expands $ first): prefer -File or single quotes. Run a UTF-8 script without BOM with pwsh -File, not powershell.exe 5.1.";
+        "The PowerShell 7 (pwsh) command to run with SYSTEM elevation; it is never cmd. Call a program with & \"C:\\path\\tool.exe\" args. & is not a cmd chain (it starts a background job): use ; or if ($?). Avoid nested powershell -Command \"...$...\" (pwsh expands $ first): prefer -File or single quotes. Run a UTF-8 script without BOM with pwsh -File, not powershell.exe 5.1. The exit code is that of the last statement: an earlier error leaves it at 0 and shows under [Standard error].";
 
     internal static string TimeoutDescription =>
-        "Longest wait in seconds (default: 600). When it runs out the command keeps running (24 hours at most): free_result reads its result later.";
+        "Longest wait in seconds (default: 600). When it runs out the command keeps running (24 hours at most): free_result reads its result later. Not used when the call goes on as a background task: the task ends with the command.";
 
     internal static string ResultDescription =>
         "Reads by its id the result of a free request whose wait timed out: the exit code and output once the command has ended (kept 24 hours), otherwise its state (still running, waiting, unknown). Runs nothing.";
@@ -78,6 +78,23 @@ internal static class Strings
         "Optional request id (req-...): only that request's lines of the SYSTEM log, the rotated log included.";
 
     internal static string ExitCodeLine(int code) => T($"[NexusFree] Exit code: {code}", $"[NexusFree] Code de sortie : {code}");
+
+    internal static string ErrorOutputWarning => T(
+        "[Warning] Exit code 0, but the command also wrote to standard error (at the end, under [Standard error]): check that every step worked.",
+        "[Attention] Code de sortie 0, mais la commande a aussi écrit sur la sortie d'erreur (à la fin, sous [Sortie d'erreur]) : vérifier que chaque étape a réussi.");
+
+    internal static string ErrorOutputHeader => T("[Standard error]", "[Sortie d'erreur]");
+
+    /// <summary>What Windows Installer, DISM and most installers mean by 3010 and 1641, neither a plain failure.</summary>
+    internal static string RestartCode(int code) => code == 3010
+        ? T("[Note] 3010 usually means: succeeded, a restart is needed to finish.", "[Note] 3010 veut dire en général : réussi, un redémarrage est nécessaire pour terminer.")
+        : T("[Note] 1641 usually means: succeeded, a restart was started.", "[Note] 1641 veut dire en général : réussi, un redémarrage a été lancé.");
+
+    internal static string Interrupted(string id) => T(
+        $"The SYSTEM task ended without answering request {id} (a shutdown, or the task was ended): what the command had done until then is unknown. Check the actual state before running it again.",
+        $"La tâche SYSTEM s'est terminée sans répondre à la requête {id} (arrêt du PC ou de la tâche) : ce que la commande avait déjà fait est inconnu. Vérifier l'état réel avant de la relancer.");
+
+    internal static string InvalidRequest => T("Invalid request: a field has the wrong type.", "Requête invalide : un champ n'est pas du bon type.");
 
     internal static string ErrorLine(string error) => T($"[Error] {error}", $"[Erreur] {error}");
 

@@ -208,7 +208,7 @@ public sealed class DispatcherTests : IDisposable
         string child = Convert.ToBase64String(Encoding.Unicode.GetBytes(
             $"$b = [Convert]::FromBase64String('{bytes}'); $o = [Console]::OpenStandardOutput(); $o.Write($b, 0, $b.Length); $o.Flush()"));
         string shell = Dispatcher.FindPowerShell();
-        var (exitCode, output, _) = await For().RunCommandAsync(
+        var (exitCode, output, _, _) = await For().RunCommandAsync(
             $"$x = & '{shell}' -NoProfile -NonInteractive -EncodedCommand {child}; \"variable: $x\"; & '{shell}' -NoProfile -NonInteractive -EncodedCommand {child} | ForEach-Object {{ \"pipe: $_\" }}; 'été ✓'");
 
         Assert.Equal(0, exitCode);
@@ -222,7 +222,7 @@ public sealed class DispatcherTests : IDisposable
     [Fact]
     public async Task Errors_And_Warnings_Come_Back_As_Text_Not_Clixml()
     {
-        var (_, output, _) = await For().RunCommandAsync("Write-Warning 'attention'; Write-Error 'échec voulu ✓'; 'fin'");
+        var (_, output, _, _) = await For().RunCommandAsync("Write-Warning 'attention'; Write-Error 'échec voulu ✓'; 'fin'");
 
         Assert.DoesNotContain("CLIXML", output, StringComparison.Ordinal);
         Assert.DoesNotContain("<Objs", output, StringComparison.Ordinal);
@@ -231,12 +231,75 @@ public sealed class DispatcherTests : IDisposable
         Assert.Contains("fin", output, StringComparison.Ordinal);
     }
 
+    /// <summary>PowerShell reduces the last program's exit code to 0 or 1: an installer's 3010 came back as 1. A failure
+    /// of PowerShell's own is still 1, never the code of a program that ran before it.</summary>
+    [Theory]
+    [InlineData("cmd /c exit 3010", 3010)]
+    [InlineData("cmd /c exit 3010 # a comment", 3010)]
+    [InlineData("cmd /c exit 3010 `", 3010)]
+    [InlineData("$x = cmd /c exit 8", 8)]
+    [InlineData("Set-StrictMode -Version Latest; cmd /c exit 5", 5)]
+    [InlineData("Get-Item C:\\nexusfree-absent -ErrorAction SilentlyContinue; cmd /c exit 3010", 3010)]
+    [InlineData("Get-Item C:\\nexusfree-absent -ErrorAction SilentlyContinue\ncmd /c exit 3010", 3010)]
+    [InlineData("cmd /c exit 3010; Get-Item C:\\nexusfree-absent", 1)]
+    [InlineData("cmd /c exit 3010\nGet-Item C:\\nexusfree-absent", 1)]
+    [InlineData("cmd /c exit 3010; Get-NetAdapter nexusfree-absent", 1)]
+    [InlineData("cmd /c exit 3010; throw 'x'", 1)]
+    [InlineData("Set-StrictMode -Version Latest; Get-Item C:\\nexusfree-absent", 1)]
+    [InlineData("nexusfree-no-such-command", 1)]
+    [InlineData("cmd /c exit 5; 'then fine'", 0)]
+    [InlineData("cmd /c exit 5; exit 0", 0)]
+    [InlineData("exit 12", 12)]
+    public async Task The_Exit_Code_Of_The_Last_Program_Is_Kept(string command, int expected)
+    {
+        Assert.Equal(expected, (await For().RunCommandAsync(command)).ExitCode);
+        // The same from a script, as a command too long for a command line runs.
+        string script = Path.Combine(Folder("staging"), "long.ps1");
+        Assert.Equal(expected, (await For().RunCommandAsync($"# {new string('a', 20_000)}\n{command}", scriptFile: script)).ExitCode);
+        Assert.True(File.Exists(script));
+    }
+
+    /// <summary>The same with Windows PowerShell, used when PowerShell 7 is not installed.</summary>
+    [Theory]
+    [InlineData("cmd /c exit 3010", 3010)]
+    [InlineData("cmd /c exit 3010; Get-Item C:\\nexusfree-absent", 1)]
+    [InlineData("cmd /c exit 5; 'then fine'", 0)]
+    public async Task The_Exit_Code_Is_Kept_In_Windows_PowerShell_Too(string command, int expected)
+    {
+        var dispatcher = new Dispatcher(_spool, [], Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"));
+        Assert.Equal(expected, (await dispatcher.RunCommandAsync(command)).ExitCode);
+    }
+
+    /// <summary>An error on the way of a command that ends well came back as an unmarked success.</summary>
+    [Fact]
+    public async Task An_Error_Before_A_Successful_End_Is_Pointed_Out()
+    {
+        string id = Engine.NewRequestId();
+        string request = Request(id, RequestJson("Get-Item C:\\nexusfree-absent; 'the end'"));
+        await For(Dispatcher.OwnerOf(request)).RunAsync();
+        var result = Engine.ReadResult(Folder("inbox"), Folder("outbox"), id).Result!;
+        Assert.True(result.Success);
+        string text = McpServer.FormatResult(result);
+        Assert.Contains(Strings.ErrorOutputWarning, text, StringComparison.Ordinal);
+        Assert.True(text.IndexOf("the end", StringComparison.Ordinal) < text.LastIndexOf(Strings.ErrorOutputHeader, StringComparison.Ordinal));
+        Assert.True(text.LastIndexOf(Strings.ErrorOutputHeader, StringComparison.Ordinal) < text.IndexOf("nexusfree-absent", StringComparison.Ordinal));
+
+        id = Engine.NewRequestId();
+        Request(id, RequestJson("'only this'"));
+        await For(Dispatcher.OwnerOf(Path.Combine(Folder("inbox"), id + ".json"))).RunAsync();
+        text = McpServer.FormatResult(Engine.ReadResult(Folder("inbox"), Folder("outbox"), id).Result!);
+        Assert.DoesNotContain(Strings.ErrorOutputWarning, text, StringComparison.Ordinal);
+        Assert.DoesNotContain(Strings.ErrorOutputHeader, text, StringComparison.Ordinal);
+
+        Assert.Contains("3010", McpServer.FormatResult(new CommandResult { Id = id, ExitCode = 3010 }).Split('\n')[1], StringComparison.Ordinal);
+    }
+
     /// <summary>No ANSI colour codes ("[33;1mAVERTISSEMENT") in what an AI reads.</summary>
     [Fact]
     public async Task Output_Has_No_Ansi_Colour_Codes()
     {
         string shell = Dispatcher.FindPowerShell();
-        var (_, output, _) = await For().RunCommandAsync("Write-Warning 'attention' 3>&1 | Out-String; Write-Error 'échec voulu' 2>&1 | Out-String; "
+        var (_, output, _, _) = await For().RunCommandAsync("Write-Warning 'attention' 3>&1 | Out-String; Write-Error 'échec voulu' 2>&1 | Out-String; "
             + $"Write-Error 'sur stderr'; & '{shell}' -NoProfile -NonInteractive -Command 'Write-Warning enfant; Write-Error erreurenfant'");
 
         Assert.DoesNotContain("\u001b", output, StringComparison.Ordinal);

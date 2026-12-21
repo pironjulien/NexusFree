@@ -12,7 +12,9 @@ namespace NexusFree.Tests;
 public sealed class StatelessMcpTests : IDisposable
 {
     private readonly Func<JsonObject, CancellationToken, Task<JsonObject?>> original = McpServer.BackgroundCall;
-    public void Dispose() => McpServer.BackgroundCall = original;
+    private readonly TimeSpan direct = McpServer.DirectAnswer;
+    public StatelessMcpTests() => McpServer.DirectAnswer = TimeSpan.FromMilliseconds(200);
+    public void Dispose() { McpServer.BackgroundCall = original; McpServer.DirectAnswer = direct; }
 
     private static JsonObject Modern(string method, JsonObject? parameters = null, string version = StatelessMcp.Version, bool tasks = true)
     {
@@ -73,6 +75,30 @@ public sealed class StatelessMcpTests : IDisposable
         await Ask(Modern("tasks/cancel", new JsonObject { ["taskId"] = other }));
         Assert.Equal("cancelled", (await Ask(Modern("tasks/get", new JsonObject { ["taskId"] = other })))!["result"]!["status"]!.ToString());
         Assert.Equal(-32602, (await Ask(Modern("tasks/get", new JsonObject { ["taskId"] = "free-unknown" })))!["error"]!["code"]!.GetValue<int>());
+    }
+
+    /// <summary>Every command became a task to come back to, even one of a second.</summary>
+    [Fact]
+    public async Task A_short_command_is_answered_directly_and_a_cancelled_one_is_stopped()
+    {
+        McpServer.DirectAnswer = TimeSpan.FromSeconds(30);
+        McpServer.BackgroundCall = (_, _) => Task.FromResult<JsonObject?>(new JsonObject { ["result"] = new JsonObject { ["isError"] = false } });
+        JsonObject Call() => Modern("tools/call", new JsonObject { ["name"] = "free", ["arguments"] = new JsonObject { ["command"] = "whoami" } });
+        var answer = (await Ask(Call()))!;
+        Assert.Equal(4, answer["id"]!.GetValue<int>());
+        Assert.Equal("complete", answer["result"]!["resultType"]!.ToString());
+        Assert.False(answer["result"]!["isError"]!.GetValue<bool>());
+
+        var stopped = new TaskCompletionSource();
+        McpServer.BackgroundCall = async (_, stop) =>
+        {
+            try { await Task.Delay(Timeout.Infinite, stop); }
+            finally { stopped.SetResult(); }
+            return null;
+        };
+        using var cancel = new CancellationTokenSource(200);
+        await McpServer.HandleRequestAsync(Call(), cancel.Token).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.True(stopped.Task.IsCompleted);
     }
 
     [Fact]

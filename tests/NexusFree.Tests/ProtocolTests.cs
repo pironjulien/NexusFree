@@ -102,6 +102,31 @@ public class ProtocolTests
         Assert.DoesNotContain("\"id\":2", written, StringComparison.Ordinal);
     }
 
+    /// <summary>A request with a field of the wrong type was never answered: the AI app waited for nothing.</summary>
+    [Fact]
+    public async Task A_Request_With_A_Wrong_Field_Type_Is_Answered_With_An_Error()
+    {
+        var input = new StringReader(string.Join('\n',
+            """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":5}}""",
+            """{"jsonrpc":"2.0","id":12,"method":"tools/list","params":[1]}"""));
+        var text = new StringWriter();
+        var output = TextWriter.Synchronized(text);
+        string Written() { lock (output) return text.ToString(); }
+        await McpServer.RunAsync(input, output, McpServer.HandleRequestAsync, TestContext.Current.CancellationToken);
+        for (int i = 0; i < 100 && Written().Count(c => c == '\n') < 2; i++) await Task.Delay(50, TestContext.Current.CancellationToken);
+        var answers = Written().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => JsonNode.Parse(l)!).OrderBy(a => a["id"]!.GetValue<int>()).ToArray();
+        Assert.Equal([11, 12], answers.Select(a => a["id"]!.GetValue<int>()));
+        Assert.All(answers, a => Assert.Equal(-32602, a["error"]!["code"]!.GetValue<int>()));
+    }
+
+    [Fact]
+    public async Task Only_The_Tools_That_Run_Nothing_Are_Declared_Read_Only()
+    {
+        var list = await McpServer.HandleRequestAsync(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 1, ["method"] = "tools/list" }, CancellationToken.None);
+        var readOnly = ((JsonArray)list!["result"]!["tools"]!).Where(t => t!["annotations"]?["readOnlyHint"]?.GetValue<bool>() == true).Select(t => t!["name"]!.ToString());
+        Assert.Equal(["free_result", "free_status"], readOnly);
+    }
+
     [Fact]
     public async Task FreeStatus_ToolCall_Returns_Json_Status()
     {

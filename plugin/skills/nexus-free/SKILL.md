@@ -37,7 +37,12 @@ Runs any PowerShell command or binary with `SYSTEM` rights, without any UAC wind
   - avoid a nested `powershell -Command "...$..."` (`pwsh` expands `$` first): prefer `-File` or single quotes;
   - run a UTF-8 script without BOM with `pwsh -File`, not `powershell.exe` 5.1 (which reads it in the ANSI page).
 * `timeout_seconds` (optional, default 600): longest wait in seconds; the command keeps running past it.
-* Returns: the exit code and the command's output; an error is flagged with `isError`. A stopped command comes back
+  In an app with MCP background tasks, a command over 10 seconds goes on as a task that ends with the command, and
+  this limit is not used.
+* Returns: the exit code and the command's output, standard error last under `[Standard error]`; an error is flagged
+  with `isError`. The exit code is that of the last statement (a program's own code is kept: 3010 and 1641 usually mean
+  success with a restart, robocopy succeeds below 8). Code 0 with a `[Warning]` means that something was written to
+  standard error on the way: read it before calling the work done. A stopped command comes back
   with exit code 130 and is never a success.
 
 ### `free_result(id)`

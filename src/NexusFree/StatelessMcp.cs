@@ -9,8 +9,8 @@ namespace NexusFree;
 
 /// <summary>MCP 2026-07-28, the stateless revision, on this stdio server: server/discover, every result marked
 /// resultType, an unknown version refused with the supported ones, and the Tasks extension for <c>free</c>: a client
-/// that declares it gets the command as a task at once and reads its outcome with tasks/get (Claude Code resumes on
-/// it by itself), instead of a call blocked for the whole command. Initialize-based clients are unchanged.</summary>
+/// that declares it gets a command still running after a few seconds as a task and reads its outcome with tasks/get
+/// (Claude Code resumes on it by itself), instead of a call blocked for the whole command. Initialize-based clients are unchanged.</summary>
 internal static class StatelessMcp
 {
     public const string Version = "2026-07-28";
@@ -119,15 +119,16 @@ internal static class StatelessMcp
         }
     }
 
-    /// <summary>Runs a tool call in the background and returns its CreateTaskResult. run answers the call as a
-    /// JSON-RPC response; its result becomes the task's result, its error the task's error.</summary>
-    public static JsonObject StartTask(string message, Func<CancellationToken, Task<JsonObject?>> run)
+    /// <summary>Runs a tool call in the background and answers request <paramref name="id"/>: with the call's own
+    /// response when it ends within <paramref name="direct"/> (the extension lets the server choose), otherwise with a
+    /// CreateTaskResult. run answers the call as a JSON-RPC response; its result becomes the task's result, its error
+    /// the task's error. Cancelling <paramref name="ct"/> before the answer stops the call.</summary>
+    public static async Task<JsonObject> StartTaskAsync(JsonNode id, string message, Func<CancellationToken, Task<JsonObject?>> run, TimeSpan direct, CancellationToken ct)
     {
         Purge();
         var now = DateTimeOffset.UtcNow;
         var task = new Entry { Id = "free-" + Guid.NewGuid().ToString("N"), Created = now, Updated = now, Message = message, Stop = new CancellationTokenSource() };
-        Tasks[task.Id] = task;
-        _ = Task.Run(async () =>
+        var work = Task.Run(async () =>
         {
             string status; JsonObject? result = null, failure = null;
             try
@@ -153,10 +154,29 @@ internal static class StatelessMcp
                 }
                 task.Updated = DateTimeOffset.UtcNow;
             }
-        });
+        }, CancellationToken.None);
+        using (ct.Register(task.Stop.Cancel))
+        {
+            await Task.WhenAny(work, Task.Delay(direct, ct));
+            // Cancelled: the call is being stopped, and its end is waited for (its request gets no answer).
+            if (ct.IsCancellationRequested) await work;
+        }
+        if (work.IsCompleted)
+        {
+            var response = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone() };
+            if (task.Failure is not null) response["error"] = task.Failure;
+            else response["result"] = task.Result ?? new JsonObject();
+            task.Stop.Dispose();
+            return response;
+        }
+        Tasks[task.Id] = task;
         var created = Shape(task);
+        // Ended in between: the answer still names a working task, and tasks/get gives its end.
+        created["status"] = "working";
+        created.Remove("result");
+        created.Remove("error");
         created["resultType"] = "task";
-        return created;
+        return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id.DeepClone(), ["result"] = created };
     }
 
     /// <summary>tasks/get: the task's state, with its result once completed; null for an unknown task.</summary>
