@@ -62,6 +62,12 @@ public class JournalTests
         Assert.Equal(80, truncated.Length);
     }
 
+    [Theory]
+    [InlineData("L'utilisateur n'a pas de session Windows ouverte : as_user en a besoin", "L'utilisateur n'a pas de session Windows ouverte")]
+    [InlineData("L’opération a échoué", "L’opération a échoué")]
+    [InlineData("Could not find file 'C:\\private\\name.txt'.", "Could not find file")]
+    public void CleanError_KeepsApostrophesAndCutsAtQuotes(string raw, string expected) => Assert.Equal(expected, Journal.CleanError(raw));
+
     [Fact]
     public void Write_CreatesStandardJsonlRow()
     {

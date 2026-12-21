@@ -20,7 +20,8 @@ public static partial class Journal
         "icacls", "cipher", "diskpart", "gpupdate", "gpresult", "powershell", "pwsh"
     };
 
-    [GeneratedRegex(@"[«""“'’(\[:{]")]
+    // What may quote a path or a value starts here. An apostrophe inside a word is no quote: French causes were cut to "L".
+    [GeneratedRegex(@"[«""“(\[:{]|(?<!\p{L})['’]|['’](?!\p{L})")]
     private static partial Regex CutRegex();
 
     public static string IdentifyAgent(string? client)

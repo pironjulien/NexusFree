@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.2] - 2026-12-22
+
+### Fixed
+- `NexusFree.exe --exec` waits for the command's end (24 hours at most) instead of giving up after 10 minutes with exit
+  code 124 while it kept running: a long DISM repair passed for a failure, and could be started a second time.
+- The shared journal keeps the cause of a French error: it was cut at the first apostrophe ("L").
+
 ## [1.7.1] - 2026-12-21
 
 ### Security
@@ -429,7 +436,8 @@ runs the command as `SYSTEM`.
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.1...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.2...HEAD
+[1.7.2]: https://github.com/pironjulien/NexusFree/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/pironjulien/NexusFree/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/pironjulien/NexusFree/compare/v1.6.9...v1.7.0
 [1.6.9]: https://github.com/pironjulien/NexusFree/compare/v1.6.8...v1.6.9

@@ -97,7 +97,11 @@ public static class Program
             try { stop.Cancel(); } catch (ObjectDisposedException) { }
         };
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        var res = await Engine.ExecuteAsync(cmd, stop: stop.Token, asUser: asUser);
+        // Waited for to its end: a program that elevates this way (DISM, winget) sets its own limit, and took a wait that
+        // gave up after 10 minutes for a failure while the command was still running.
+        string id = Engine.NewRequestId();
+        var res = await Engine.ExecuteToEndAsync(cmd, id, asUser, stop.Token);
+        Engine.Forget(id);
         // Journaled like a tool call: other programs (NexusWindows, maintenance scripts) elevate this way.
         McpServer.CurrentAgent = Journal.IdentifyAgent(null);
         McpServer.JournalFree(cmd, res, clock.Elapsed.TotalMilliseconds, asUser);
@@ -130,8 +134,8 @@ public static class Program
         Usage: NexusFree.exe [option]
           --mcp [--agent <name>]   stdio MCP server for an AI app (also the default with no argument)
           --exec "<command>" [--as-user]
-                                   run one command elevated (SYSTEM, or the signed-in user) and print its output
-                                   (Ctrl+C stops it)
+                                   run one command elevated (SYSTEM, or the signed-in user), wait for its end
+                                   (24 hours at most) and print its output (Ctrl+C stops it)
           --result <id>            result of a request whose wait timed out (exit code 259 while it still runs)
           --status                state of the elevation bridge, as JSON
           --install [--apply]      install for this account (--apply writes the AI apps' configuration)
