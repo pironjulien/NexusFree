@@ -188,16 +188,17 @@ public sealed class Engine
     }
 
     /// <summary>Runs <paramref name="command"/> under SYSTEM and waits for its answer. Cancelling <paramref name="stop"/>
-    /// stops the command and the processes it started; a wait that times out leaves it running.</summary>
-    public static Task<CommandResult> ExecuteAsync(string command, int timeoutSeconds = 600, CancellationToken stop = default) =>
-        ExecuteAsync(command, NewRequestId(), TimeSpan.FromSeconds(timeoutSeconds), CancellationToken.None, stop);
+    /// stops the command and the processes it started; a wait that times out leaves it running. With <paramref name="asUser"/>
+    /// it runs elevated as the signed-in authorized account instead of SYSTEM.</summary>
+    public static Task<CommandResult> ExecuteAsync(string command, int timeoutSeconds = 600, bool asUser = false, CancellationToken stop = default) =>
+        ExecuteAsync(command, NewRequestId(), TimeSpan.FromSeconds(timeoutSeconds), asUser, CancellationToken.None, stop);
 
     /// <summary>Runs <paramref name="command"/> and waits for its end however long it takes (<see cref="Dispatcher.CommandLimit"/>
     /// at most): for a background task, whose caller is not held by the wait.</summary>
-    internal static async Task<CommandResult> ExecuteToEndAsync(string command, CancellationToken stop)
+    internal static async Task<CommandResult> ExecuteToEndAsync(string command, bool asUser, CancellationToken stop)
     {
         string id = NewRequestId();
-        CommandResult first = await ExecuteAsync(command, id, FollowSlice, CancellationToken.None, stop);
+        CommandResult first = await ExecuteAsync(command, id, FollowSlice, asUser, CancellationToken.None, stop);
         return first.WaitTimedOut ? await FollowAsync(InboxDir, OutboxDir, id, FollowSlice, QueueLimit, StopGrace, stop) : first;
     }
 
@@ -229,7 +230,7 @@ public sealed class Engine
 
     /// <summary>Drops request <paramref name="id"/> in the inbox, starts the SYSTEM task and waits for its answer.
     /// <paramref name="ct"/> only abandons the wait; <paramref name="stop"/> stops the command.</summary>
-    internal static async Task<CommandResult> ExecuteAsync(string command, string id, TimeSpan timeout, CancellationToken ct, CancellationToken stop = default)
+    internal static async Task<CommandResult> ExecuteAsync(string command, string id, TimeSpan timeout, bool asUser, CancellationToken ct, CancellationToken stop = default)
     {
         if (string.IsNullOrWhiteSpace(command))
         {
@@ -249,7 +250,8 @@ public sealed class Engine
         var reqObj = new JsonObject
         {
             ["id"] = id,
-            ["command"] = command,
+            // A name of its own: a dispatcher that does not know it refuses the request, never runs it under SYSTEM.
+            [asUser ? "userCommand" : "command"] = command,
             ["created"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture)
         };
 

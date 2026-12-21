@@ -71,7 +71,7 @@ public static class Program
         int execIndex = Array.IndexOf(args, "--exec");
         if (execIndex >= 0 && execIndex + 1 < args.Length)
         {
-            return await ExecAsync(args[execIndex + 1]);
+            return await ExecAsync(args[execIndex + 1], args.Contains("--as-user"));
         }
 
         int resultIndex = Array.IndexOf(args, "--result");
@@ -87,7 +87,7 @@ public static class Program
     }
 
     /// <summary><c>--exec</c>: runs one command elevated, prints its output and returns its exit code.</summary>
-    internal static async Task<int> ExecAsync(string cmd)
+    internal static async Task<int> ExecAsync(string cmd, bool asUser = false)
     {
         // Ctrl+C stops the SYSTEM command too, instead of leaving it running without anyone to read it.
         using var stop = new CancellationTokenSource();
@@ -97,10 +97,10 @@ public static class Program
             try { stop.Cancel(); } catch (ObjectDisposedException) { }
         };
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        var res = await Engine.ExecuteAsync(cmd, stop: stop.Token);
+        var res = await Engine.ExecuteAsync(cmd, stop: stop.Token, asUser: asUser);
         // Journaled like a tool call: other programs (NexusWindows, maintenance scripts) elevate this way.
         McpServer.CurrentAgent = Journal.IdentifyAgent(null);
-        McpServer.JournalFree(cmd, res, clock.Elapsed.TotalMilliseconds);
+        McpServer.JournalFree(cmd, res, clock.Elapsed.TotalMilliseconds, asUser);
         Console.WriteLine(res.Output);
         if (!string.IsNullOrWhiteSpace(res.Error))
         {
@@ -129,7 +129,9 @@ public static class Program
     internal const string Usage = """
         Usage: NexusFree.exe [option]
           --mcp [--agent <name>]   stdio MCP server for an AI app (also the default with no argument)
-          --exec "<command>"       run one command elevated (SYSTEM) and print its output (Ctrl+C stops it)
+          --exec "<command>" [--as-user]
+                                   run one command elevated (SYSTEM, or the signed-in user) and print its output
+                                   (Ctrl+C stops it)
           --result <id>            result of a request whose wait timed out (exit code 259 while it still runs)
           --status                state of the elevation bridge, as JSON
           --install [--apply]      install for this account (--apply writes the AI apps' configuration)
@@ -137,7 +139,7 @@ public static class Program
           --help, -h               this help
         """;
 
-    private static readonly string[] Flags = ["--dispatch", "--setup-system", "--mcp", "--install", "--apply", "--status", "--version", "-v"];
+    private static readonly string[] Flags = ["--dispatch", "--setup-system", "--mcp", "--install", "--apply", "--as-user", "--status", "--version", "-v"];
     private static readonly string[] WithValue = ["--agent", "--exec", "--result", "--user-sid"];
 
     /// <summary>Windows' STILL_ACTIVE: the exit code of <c>--result</c> for a request that has not ended yet.</summary>

@@ -110,7 +110,7 @@ public static partial class Journal
 
     /// <summary>One journal line. <paramref name="issue"/>, when given (<see cref="Unknown"/>), replaces the
     /// <c>✓</c> / <c>✗</c> that <paramref name="success"/> gives.</summary>
-    public static void Write(string agent, string action, string? command, string? reqId, bool success, int exitCode, double ms, string? error = null, string? issue = null)
+    public static void Write(string agent, string action, string? command, string? reqId, bool success, int exitCode, double ms, string? error = null, string? issue = null, bool asUser = false)
     {
         if (Environment.GetEnvironmentVariable("NEXUS_JOURNAL") is "0" or "off" or "false" or "no") return;
 
@@ -132,7 +132,7 @@ public static partial class Journal
                 ["app"] = app,
                 ["cadre"] = null,
                 ["action"] = action,
-                ["technique"] = action == "free" ? "elevation:system" : null,
+                ["technique"] = action != "free" ? null : asUser ? "elevation:user" : "elevation:system",
                 ["issue"] = issue,
                 ["ms"] = (int)Math.Round(ms),
                 ["premier_plan"] = false,

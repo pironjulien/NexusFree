@@ -12,7 +12,7 @@ namespace NexusFree;
 public sealed class McpServer
 {
     public const string ServerName = "nexus-free";
-    public const string ServerVersion = "1.6.9";
+    public const string ServerVersion = "1.7.0";
     public static string? ConfiguredAgent { get; set; }
     public static string CurrentAgent { get; set; } = Journal.UnknownAgent;
     private static readonly HashSet<string> Protocols = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -142,10 +142,10 @@ public sealed class McpServer
 
     /// <summary>The journal line of a <c>free</c> call. A wait that ran out is <c>~</c>, not a failure: the command keeps
     /// running, and its outcome is journaled when <c>free_result</c> reads it (same <c>appel</c>, the request id).</summary>
-    internal static void JournalFree(string command, CommandResult res, double ms)
+    internal static void JournalFree(string command, CommandResult res, double ms, bool asUser = false)
     {
-        if (res.WaitTimedOut) Journal.Write(CurrentAgent, "free", command, res.Id, false, res.ExitCode, ms, TimedOutCause, Journal.Unknown);
-        else Journal.Write(CurrentAgent, "free", command, res.Id, res.Success, res.ExitCode, ms, res.Error);
+        if (res.WaitTimedOut) Journal.Write(CurrentAgent, "free", command, res.Id, false, res.ExitCode, ms, TimedOutCause, Journal.Unknown, asUser);
+        else Journal.Write(CurrentAgent, "free", command, res.Id, res.Success, res.ExitCode, ms, res.Error, asUser: asUser);
     }
 
     /// <summary>The journal line of a <c>free_result</c> call: the outcome it read for the command (<c>✓</c> or <c>✗</c>
@@ -286,15 +286,20 @@ public sealed class McpServer
             {
                 if (toolName == "free" || toolName == "nexus_free_exec")
                 {
+                    // An argument it does not know is never dropped in silence: "asUser" would run under SYSTEM.
+                    if (args.FirstOrDefault(a => a.Key is not ("command" or "as_user" or "timeout_seconds")).Key is { } unknown)
+                        throw new ArgumentException(Strings.UnknownToolArgument(unknown));
                     string command = args["command"]?.GetValue<string>() ?? "";
                     int timeout = args["timeout_seconds"]?.GetValue<int>() ?? 600;
 
-                    var res = toEnd ? await Engine.ExecuteToEndAsync(command, ct) : await Engine.ExecuteAsync(command, timeout, ct);
+                    bool asUser = args["as_user"]?.GetValue<bool>() ?? false;
+
+                    var res = toEnd ? await Engine.ExecuteToEndAsync(command, asUser, ct) : await Engine.ExecuteAsync(command, timeout, asUser, ct);
                     sw.Stop();
                     isError = !res.Success;
                     resultText = FormatResult(res);
 
-                    JournalFree(command, res, sw.Elapsed.TotalMilliseconds);
+                    JournalFree(command, res, sw.Elapsed.TotalMilliseconds, asUser);
                 }
                 else if (toolName == "free_result")
                 {
@@ -389,13 +394,19 @@ public sealed class McpServer
                             ["type"] = "string",
                             ["description"] = Strings.CommandDescription
                         },
+                        ["as_user"] = new JsonObject
+                        {
+                            ["type"] = "boolean",
+                            ["description"] = Strings.AsUserDescription
+                        },
                         ["timeout_seconds"] = new JsonObject
                         {
                             ["type"] = "integer",
                             ["description"] = Strings.TimeoutDescription
                         }
                     },
-                    ["required"] = new JsonArray("command")
+                    ["required"] = new JsonArray("command"),
+                    ["additionalProperties"] = false
                 }
             },
             new JsonObject

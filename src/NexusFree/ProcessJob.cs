@@ -12,34 +12,46 @@ namespace NexusFree;
 /// </summary>
 internal sealed partial class ProcessJob : IDisposable
 {
-    private readonly Process _process;
+    private readonly Func<bool> _kill;
     private nint _job;
 
-    internal ProcessJob(Process process)
+    internal ProcessJob(Process process) : this(() => process.Handle, () => Kill(process)) { }
+
+    /// <summary>Holds a process the caller created suspended, before it runs anything.</summary>
+    internal ProcessJob(UserProcess process) : this(() => process.Handle, process.Kill) { }
+
+    private ProcessJob(Func<nint> handle, Func<bool> kill)
     {
-        _process = process;
+        _kill = kill;
         nint job = CreateJobObjectW(0, 0);
         try
         {
-            if (job != 0 && AssignProcessToJobObject(job, process.Handle)) _job = job;
+            if (job != 0 && AssignProcessToJobObject(job, handle())) _job = job;
         }
         catch (InvalidOperationException) { } // already exited: nothing left to hold
         if (_job == 0 && job != 0) CloseHandle(job);
     }
 
+    /// <summary>True when the job holds the process: a stop then ends its whole tree.</summary>
+    internal bool Holds => _job != 0;
+
     /// <summary>Ends every process of the tree. Without a job (it could not be created or joined), the processes
     /// still reachable from the shell by parent id. True when the shell itself was ended or had already exited.</summary>
     internal bool Stop()
     {
-        if (_job != 0 && TerminateJobObject(_job, (uint)Engine.CancelledExitCode)) return true;
+        return (_job != 0 && TerminateJobObject(_job, (uint)Engine.CancelledExitCode)) || _kill();
+    }
+
+    private static bool Kill(Process process)
+    {
         try
         {
-            _process.Kill(entireProcessTree: true);
+            process.Kill(entireProcessTree: true);
             return true;
         }
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or AggregateException or NotSupportedException)
         {
-            return _process.HasExited;
+            return process.HasExited;
         }
     }
 

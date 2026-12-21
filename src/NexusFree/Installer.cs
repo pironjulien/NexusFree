@@ -136,7 +136,7 @@ internal static class Installer
         string id = Engine.NewRequestId();
         using var lost = new CancellationTokenSource();
         Task watch = WatchForLostAnswerAsync(id, lost);
-        CommandResult result = await Engine.ExecuteAsync(command, id, SetupTimeout, lost.Token);
+        CommandResult result = await Engine.ExecuteAsync(command, id, SetupTimeout, asUser: false, lost.Token);
         await lost.CancelAsync();
         await watch;
         return result.ExitCode == Engine.CancelledExitCode ? new CommandResult { Id = id, ExitCode = Lost } : result;

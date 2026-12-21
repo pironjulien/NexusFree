@@ -13,6 +13,7 @@
 - The installation lives in the engine (`Installer.cs`, `SystemSetup.cs`); `install.ps1` only compiles from source when
   needed and starts `NexusFree.exe --install`. The elevated test of `SetupTests` registers a real task with its own
   name and folders: it runs on the (elevated) CI runners; locally, run the built test exe through `free`
-  (`NexusFree.Tests.exe -class NexusFree.Tests.SetupTests`), never against the installed NexusFree.
+  (`NexusFree.Tests.exe -class NexusFree.Tests.SetupTests -class NexusFree.Tests.AsUserTests`: `as_user` needs SYSTEM
+  and a signed-in user, which the CI runners do not have), never against the installed NexusFree.
 - Native AOT needs the C++ linker, found through `vswhere`: outside a developer prompt, add
   `%ProgramFiles(x86)%\Microsoft Visual Studio\Installer` to `PATH` (install.ps1, release.yml and the tests do).

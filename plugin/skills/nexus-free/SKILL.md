@@ -19,7 +19,7 @@ MCP server for universal elevation shared by Claude, Codex and Antigravity.
 - Keep to the requested scope: a diagnosis stays a diagnosis; a repair or a change runs when it is asked for. Needing
   elevation does not change the goal of the operation.
 - SYSTEM has its own profile, environment and current directory: use absolute paths for the user's scripts and
-  files.
+  files, or `as_user=true` for what belongs to the user's account.
 - The wait timeout of `free` does not stop the SYSTEM command: it keeps running. The timeout message gives the
   request id; read its state and its result with `free_result(id)` before running again an operation that could run
   twice.
@@ -28,7 +28,7 @@ MCP server for universal elevation shared by Claude, Codex and Antigravity.
 
 ## Tools
 
-### `free(command, timeout_seconds=600)`
+### `free(command, as_user=false, timeout_seconds=600)`
 Runs any PowerShell command or binary with `SYSTEM` rights, without any UAC window.
 * `command` (required): exact PowerShell command, binary or script call to run elevated. It runs in PowerShell 7
   (`pwsh`), never in cmd:
@@ -36,6 +36,10 @@ Runs any PowerShell command or binary with `SYSTEM` rights, without any UAC wind
   - `&` is not a cmd chain (it starts a background job): use `;` or `if ($?) { ... }`;
   - avoid a nested `powershell -Command "...$..."` (`pwsh` expands `$` first): prefer `-File` or single quotes;
   - run a UTF-8 script without BOM with `pwsh -File`, not `powershell.exe` 5.1 (which reads it in the ANSI page).
+* `as_user` (optional, default false): `true` runs it elevated as the signed-in user instead of `SYSTEM`, without any
+  window, for what belongs to the user's account: `winget`, `HKCU`, the user profile and its files. Everything else
+  stays under `SYSTEM`. `winget` writes UTF-8: before piping or capturing its output, set
+  `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)`.
 * `timeout_seconds` (optional, default 600): longest wait in seconds; the command keeps running past it.
   In an app with MCP background tasks, a command over 10 seconds goes on as a task that ends with the command, and
   this limit is not used.

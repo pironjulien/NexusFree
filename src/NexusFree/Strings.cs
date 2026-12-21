@@ -14,13 +14,16 @@ internal static class Strings
     private static string T(string english, string french) => French ? french : english;
 
     internal static string Instructions =>
-        "For any Windows operation that needs Administrator / SYSTEM elevation, use free directly with the command, binary or script suited to the requested operation. This routing depends on the privileges needed, not on a list of command names. No non-elevated attempt or other elevation method first. Check the syntax only when needed, then run it through free. Keep to the requested scope: diagnosis, repair or change. free_status is for diagnosing a failure (with a request id: that request's lines of the SYSTEM log, such as the cause of a refusal), not a routine prerequisite. SYSTEM has its own profile: use absolute paths. A wait timeout does not stop the command: read its state and its result with free_result and the request id of the timeout message before running it again. Cancelling a free call stops its command and the processes it started.";
+        "For any Windows operation that needs Administrator / SYSTEM elevation, use free directly with the command, binary or script suited to the requested operation. This routing depends on the privileges needed, not on a list of command names. No non-elevated attempt or other elevation method first. Check the syntax only when needed, then run it through free. Keep to the requested scope: diagnosis, repair or change. free_status is for diagnosing a failure (with a request id: that request's lines of the SYSTEM log, such as the cause of a refusal), not a routine prerequisite. SYSTEM has its own profile: use absolute paths, or as_user=true for what belongs to the user's account (winget, HKCU, the user profile). A wait timeout does not stop the command: read its state and its result with free_result and the request id of the timeout message before running it again. Cancelling a free call stops its command and the processes it started.";
 
     internal static string FreeDescription =>
         "Direct route for any Windows command, binary or script that needs Administrator / SYSTEM elevation, without a UAC prompt. The choice depends on the privileges needed, not on the command's name. Runs the requested operation; no non-elevated attempt and no free_status call are needed first.";
 
     internal static string CommandDescription =>
         "The PowerShell 7 (pwsh) command to run with SYSTEM elevation; it is never cmd. Call a program with & \"C:\\path\\tool.exe\" args. & is not a cmd chain (it starts a background job): use ; or if ($?). Avoid nested powershell -Command \"...$...\" (pwsh expands $ first): prefer -File or single quotes. Run a UTF-8 script without BOM with pwsh -File, not powershell.exe 5.1. The exit code is that of the last statement: an earlier error leaves it at 0 and shows under [Standard error].";
+
+    internal static string AsUserDescription =>
+        "Default false: runs as SYSTEM. true: runs elevated as the signed-in user, without any window, for what belongs to the user's account: winget, HKCU, the user profile and its files.";
 
     internal static string TimeoutDescription =>
         "Longest wait in seconds (default: 600). When it runs out the command keeps running (24 hours at most): free_result reads its result later. Not used when the call goes on as a background task: the task ends with the command.";
@@ -100,6 +103,10 @@ internal static class Strings
 
     internal static string UnknownTool(string name) => T($"Unknown tool: {name}", $"Outil inconnu : {name}");
 
+    internal static string UnknownToolArgument(string name) => T(
+        $"unknown argument '{name}' (command, as_user, timeout_seconds). Nothing ran.",
+        $"argument inconnu « {name} » (command, as_user, timeout_seconds). Rien n'a été exécuté.");
+
     internal static string ToolFailed(string name, string message) => T(
         $"Tool {name} failed: {message}",
         $"Erreur d'exécution de l'outil {name} : {message}");
@@ -144,6 +151,14 @@ internal static class Strings
     internal static string RequestRefused(string owner) => T(
         $"Request refused: its file belongs to {owner}, not to the authorized account.",
         $"Requête refusée : son fichier appartient à {owner}, pas au compte autorisé.");
+
+    internal static string UserNotSignedIn => T(
+        "The user is not signed in to Windows: as_user needs their open session (locked is enough). Nothing ran.",
+        "L'utilisateur n'a pas de session Windows ouverte : as_user en a besoin (verrouillée suffit). Rien n'a été exécuté.");
+
+    internal static string NoElevatedToken => T(
+        "The user's account has no elevated rights of its own (not an administrator, or Windows Administrator Protection is on): as_user cannot be used. Nothing ran.",
+        "Le compte de l'utilisateur n'a pas de droits élevés à lui (pas administrateur, ou protection administrateur de Windows active) : as_user est inutilisable. Rien n'a été exécuté.");
 
     internal static string RequestWithoutCommand => T(
         "Request without a command ('command' missing or empty).",

@@ -72,9 +72,11 @@ internal sealed class Dispatcher
     private readonly string _shell;
     private readonly TimeSpan _commandLimit;
     private readonly long _logLimit;
+    private readonly string? _userSid;
 
-    internal Dispatcher(string spoolDir, IEnumerable<string> allowedOwners, string shell, TimeSpan? commandLimit = null, long? logLimit = null)
+    internal Dispatcher(string spoolDir, IEnumerable<string> allowedOwners, string shell, TimeSpan? commandLimit = null, long? logLimit = null, string? userSid = null)
     {
+        _userSid = userSid;
         _commandLimit = commandLimit ?? CommandLimit;
         _logLimit = logLimit ?? LogLimit;
         _inbox = Path.Combine(spoolDir, "inbox");
@@ -95,7 +97,7 @@ internal sealed class Dispatcher
     {
         string configFile = Path.Combine(AppContext.BaseDirectory, "config.json");
         string? authorized = ReadAuthorizedSid(configFile);
-        var dispatcher = new Dispatcher(Engine.SpoolDir, authorized is null ? [] : [authorized, AdministratorsSid, SystemSid], FindPowerShell());
+        var dispatcher = new Dispatcher(Engine.SpoolDir, authorized is null ? [] : [authorized, AdministratorsSid, SystemSid], FindPowerShell(), userSid: authorized);
         if (!dispatcher.SpoolReady()) return 1;
         if (authorized is null)
         {
@@ -259,7 +261,8 @@ internal sealed class Dispatcher
             if (!_owners.Contains(owner)) throw new DispatchException(Strings.RequestRefused(owner), $"its file belongs to {owner}, not to the authorized account");
 
             string command;
-            try { command = ReadCommand(File.ReadAllText(staged, Encoding.UTF8)); }
+            bool asUser;
+            try { (command, asUser) = ReadCommand(File.ReadAllText(staged, Encoding.UTF8)); }
             // Logged by position only: the parser's message can quote the request's text.
             catch (JsonException ex) { throw new DispatchException(Strings.RequestUnreadable(ex.Message), $"unreadable JSON (line {ex.LineNumber}, byte {ex.BytePositionInLine})"); }
 
@@ -271,13 +274,13 @@ internal sealed class Dispatcher
             }
             else
             {
-                Log($"Running request {id}");
+                Log(asUser ? $"Running request {id} as the signed-in user" : $"Running request {id}");
                 var clock = Stopwatch.StartNew();
                 (exitCode, output, stopped, errorOutputAt) = await RunCommandAsync(command, () =>
                 {
                     if (StopRequested(stopRequest)) return true;
                     return limitReached = clock.Elapsed >= _commandLimit;
-                }, script);
+                }, script, asUser);
                 success = !stopped && exitCode == 0;
                 string duration = DurationText(clock.Elapsed);
                 Log(!stopped ? $"Request {id} finished (ExitCode: {exitCode}) in {duration}"
@@ -297,13 +300,14 @@ internal sealed class Dispatcher
             }
             else limitReached = false; // it ended by itself as the limit came
         }
-        catch (Exception ex) when (ex is DispatchException or IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception ex) when (ex is DispatchException or UserProcess.UnavailableException or IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             success = false;
             exitCode = 1;
             error = ex is System.ComponentModel.Win32Exception ? Strings.ShellNotStarted(ex.Message) : ex.Message;
             // The cause stays in the log after the answer is removed: never the command, which none of these name.
-            Log(ex is DispatchException refused ? $"Request {id} refused: {refused.LogCause}"
+            string? refusal = (ex as DispatchException)?.LogCause ?? (ex as UserProcess.UnavailableException)?.LogCause;
+            Log(refusal is not null ? $"Request {id} refused: {refusal}"
                 : $"Request {id} failed ({ex.GetType().Name}) after {DurationText(DateTimeOffset.Now - started)}: {ex.Message}", "ERROR");
         }
         finally
@@ -350,16 +354,20 @@ internal sealed class Dispatcher
         return owner?.Value ?? "";
     }
 
-    /// <summary>The <c>command</c> of a request, or a <see cref="DispatchException"/> when it is missing or empty.</summary>
-    internal static string ReadCommand(string json)
+    /// <summary>The command of a request, and whether it runs as the signed-in user (<c>userCommand</c>, a name of its own
+    /// so that an earlier dispatcher refuses it instead of running it under SYSTEM) or under SYSTEM (<c>command</c>); a
+    /// <see cref="DispatchException"/> when there is none, or both.</summary>
+    internal static (string Command, bool AsUser) ReadCommand(string json)
     {
         if (JsonNode.Parse(json) is JsonObject request
-            && request["command"] is JsonValue value
+            && request.ContainsKey("userCommand") != request.ContainsKey("command")
+            && request["userCommand"] is var forUser
+            && (forUser ?? request["command"]) is JsonValue value
             && value.GetValueKind() == JsonValueKind.String
             && value.GetValue<string>() is { } command
             && !string.IsNullOrWhiteSpace(command))
         {
-            return command;
+            return (command, forUser is not null);
         }
         throw new DispatchException(Strings.RequestWithoutCommand, "no command ('command' missing or empty)");
     }
@@ -368,7 +376,7 @@ internal sealed class Dispatcher
     /// its output, standard output then standard error. When <paramref name="stopRequested"/> turns true while it runs,
     /// its whole process tree is ended and what it wrote until then is returned, marked as stopped.
     /// ErrorOutputAt is where standard error starts in the output, -1 when the command wrote nothing there.</summary>
-    internal async Task<(int ExitCode, string Output, bool Stopped, int ErrorOutputAt)> RunCommandAsync(string command, Func<bool>? stopRequested = null, string? scriptFile = null)
+    internal async Task<(int ExitCode, string Output, bool Stopped, int ErrorOutputAt)> RunCommandAsync(string command, Func<bool>? stopRequested = null, string? scriptFile = null, bool asUser = false)
     {
         string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(Prelude + command + Epilogue("$MyInvocation.MyCommand.ScriptBlock.Ast")));
         // A command too long for a command line (about 12,000 characters once encoded) is written to scriptFile, in
@@ -381,6 +389,17 @@ internal sealed class Dispatcher
             encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(Prelude + $"Invoke-Expression ([IO.File]::ReadAllText('{literal}', [Text.Encoding]::UTF8))"));
         }
 
+        string[] arguments = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-OutputFormat", "Text", "-EncodedCommand", encoded];
+        if (asUser)
+        {
+            using var process = UserProcess.Start(_userSid ?? throw new InvalidOperationException("No authorized account."), _shell, arguments);
+            using var tree = new ProcessJob(process);
+            // Still suspended: refused rather than run with children a stop could not end.
+            if (!tree.Holds) throw new InvalidOperationException(Strings.ShellNotStarted("job object"));
+            process.Resume();
+            return await FollowAsync(tree, process.Exited, () => process.ExitCode, process.Output, process.Error, stopRequested);
+        }
+
         var start = new ProcessStartInfo(_shell)
         {
             UseShellExecute = false,
@@ -389,17 +408,23 @@ internal sealed class Dispatcher
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        foreach (string argument in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-OutputFormat", "Text", "-EncodedCommand", encoded })
+        foreach (string argument in arguments)
         {
             start.ArgumentList.Add(argument);
         }
 
-        using var process = Process.Start(start) ?? throw new InvalidOperationException(Strings.ShellNotStarted(_shell));
-        using var tree = new ProcessJob(process);
-        process.StandardInput.Close();
-        var stdout = new OutputSink(process.StandardOutput.BaseStream);
-        var stderr = new OutputSink(process.StandardError.BaseStream);
-        Task exit = process.WaitForExitAsync();
+        using var shell = Process.Start(start) ?? throw new InvalidOperationException(Strings.ShellNotStarted(_shell));
+        using var shellTree = new ProcessJob(shell);
+        shell.StandardInput.Close();
+        return await FollowAsync(shellTree, shell.WaitForExitAsync(), () => shell.ExitCode, shell.StandardOutput.BaseStream, shell.StandardError.BaseStream, stopRequested);
+    }
+
+    /// <summary>Reads a started command's outputs until it ends, or ends its tree when <paramref name="stopRequested"/>
+    /// turns true.</summary>
+    private static async Task<(int ExitCode, string Output, bool Stopped, int ErrorOutputAt)> FollowAsync(ProcessJob tree, Task exit, Func<int> exitCode, Stream standardOutput, Stream standardError, Func<bool>? stopRequested)
+    {
+        var stdout = new OutputSink(standardOutput);
+        var stderr = new OutputSink(standardError);
         bool stopped = false;
         while (stopRequested is not null && !stopped && !exit.IsCompleted)
         {
@@ -416,7 +441,7 @@ internal sealed class Dispatcher
         string errText = DecodeOutput(stderr.Snapshot(), OemEncoding(), AnsiEncoding());
         string output = outText.Length > 0 && errText.Length > 0 ? outText + "\n" + errText : outText.Length > 0 ? outText : errText;
         int errorOutputAt = string.IsNullOrWhiteSpace(errText) ? -1 : output.Length - errText.Length;
-        return (process.ExitCode, output, stopped, errorOutputAt);
+        return (exitCode(), output, stopped, errorOutputAt);
     }
 
     /// <summary>The system's OEM code page: the console's, written by most native programs (sc.exe, dism, netsh...).</summary>

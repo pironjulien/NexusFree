@@ -5,6 +5,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-21
+
+### Added
+- `free` can run a command elevated as the signed-in user instead of `SYSTEM` (`as_user=true`, or `--as-user` after
+  `--exec`), for what belongs to that account: `winget`, `HKCU`, the user profile. No prompt, no password, no window.
+  It needs that account's Windows session (locked is enough) and an administrator account; it is refused, with the
+  reason, when nobody is signed in or when Windows Administrator Protection is on. The default stays `SYSTEM`.
+
+### Changed
+- `free` refuses an argument it does not know instead of ignoring it: nothing runs, and the answer names it.
+- CI: shared release workflows pinned to NexusSystem v1.12.9.
+
+Restart the AI conversations opened before the update: their NexusFree server does not know `as_user`, ignores it and
+runs the command as `SYSTEM`.
+
 ## [1.6.9] - 2026-12-21
 
 ### Changed
@@ -391,7 +406,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.6.9...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/pironjulien/NexusFree/compare/v1.6.9...v1.7.0
 [1.6.9]: https://github.com/pironjulien/NexusFree/compare/v1.6.8...v1.6.9
 [1.6.8]: https://github.com/pironjulien/NexusFree/compare/v1.6.7...v1.6.8
 [1.6.7]: https://github.com/pironjulien/NexusFree/compare/v1.6.6...v1.6.7

@@ -14,6 +14,9 @@ public issue. Include your Windows version, the account types involved and the s
   account, malicious or not, can do so too, the same way it could use an elevated prompt you leave open. NexusFree
   removes UAC as a confirmation step for that account; it is not a sandbox and does not judge commands. Install it
   only for an account that is already an administrator, on a PC you control.
+- **`as_user`:** the command runs with the elevated token of the authorized account's own open session, never another
+  account's, and in the background session: a right that account already has through `SYSTEM`. No password is asked or
+  stored. It is refused when the account is not signed in or has no elevated token of its own.
 - **Other accounts:** the spool (`%ProgramData%\NexusFree`) has a protected ACL (nothing inherited from
   `%ProgramData%`): only `SYSTEM`, Administrators and the authorized account can write requests or read answers, and
   only they can start the task. The dispatcher also refuses a request whose file is not owned by the authorized
