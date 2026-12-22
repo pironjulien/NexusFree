@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.5] - 2026-12-22
+
 ### Fixed
 - A line that PowerShell starts and a native program ends (`Write-Host 'Résultat : ' -NoNewline; cmd /c ...`), or that was
   cut inside a character, keeps its accents.
@@ -461,7 +463,8 @@ runs the command as `SYSTEM`.
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.4...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.5...HEAD
+[1.7.5]: https://github.com/pironjulien/NexusFree/compare/v1.7.4...v1.7.5
 [1.7.4]: https://github.com/pironjulien/NexusFree/compare/v1.7.3...v1.7.4
 [1.7.3]: https://github.com/pironjulien/NexusFree/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/pironjulien/NexusFree/compare/v1.7.1...v1.7.2
