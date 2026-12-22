@@ -193,6 +193,9 @@ public sealed class DispatcherTests : IDisposable
     [InlineData(850, "Tentative d'arrêt du service")]
     [InlineData(850, "Déjà à jour, succès")]
     [InlineData(850, "ÉCHEC : accès refusé")]
+    [InlineData(850, "├───Dossier")] // drawn lines
+    [InlineData(850, "│   └───Sous-dossier")]
+    [InlineData(1252, "À vérifier")]
     [InlineData(850, "17\u00A0635 octets")] // the no-break space alone came back as "ÿ"
     [InlineData(850, "0 Rép(s)  402\u00A0110\u00A0173\u00A0184 octets libres")]
     [InlineData(850, "suffixes\u00A0DNS propres à la connexion\u00A0:")]
@@ -204,6 +207,19 @@ public sealed class DispatcherTests : IDisposable
         byte[] bytes = [.. Encoding.GetEncoding(codePage).GetBytes(line + "\r\n"), .. Encoding.UTF8.GetBytes("utf8 é")];
 
         Assert.Equal(line + "\r\nutf8 é", Dispatcher.DecodeOutput(bytes, oem, ansi));
+    }
+
+    /// <summary>The start of a line written by PowerShell lost its accents when a native program wrote its end, and so did
+    /// a line cut inside a character.</summary>
+    [Fact]
+    public void A_Line_Written_In_Two_Encodings_Keeps_Its_Accents()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var oem = Encoding.GetEncoding(850);
+        var ansi = Encoding.GetEncoding(1252);
+        Assert.Equal("Résultat ✓ : déjà\u00A0fait\r\n", Dispatcher.DecodeOutput([.. Encoding.UTF8.GetBytes("Résultat ✓ : "), .. oem.GetBytes("déjà\u00A0fait\r\n")], oem, ansi));
+        Assert.StartsWith("Début ", Dispatcher.DecodeOutput(Encoding.UTF8.GetBytes("Début é")[..^1], oem, ansi), StringComparison.Ordinal);
+        Assert.Equal("│   ├───déjà", Dispatcher.DecodeOutput(oem.GetBytes("│   ├───déjà"), oem, ansi)); // drawn lines
     }
 
     /// <summary>A native program's output captured by PowerShell (a variable, a pipe) is decoded by PowerShell itself

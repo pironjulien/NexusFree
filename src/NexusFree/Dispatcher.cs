@@ -594,13 +594,34 @@ internal sealed partial class Dispatcher
             }
             catch (DecoderFallbackException)
             {
-                string asOem = oem.GetString(bytes, start, count);
-                string? asAnsi = ansi.CodePage == oem.CodePage ? null : ansi.GetString(bytes, start, count);
+                string asOem = ReadMixedLine(bytes.AsSpan(start, count), oem);
+                string? asAnsi = ansi.CodePage == oem.CodePage ? null : ReadMixedLine(bytes.AsSpan(start, count), ansi);
                 text.Append(asAnsi is not null && TextScore(asAnsi) > TextScore(asOem) ? asAnsi : asOem);
             }
             start = end + 1;
         }
         return text.ToString().TrimStart('﻿');
+    }
+
+    /// <summary>A line that is not UTF-8 as a whole: its UTF-8 characters read as such, the other bytes in
+    /// <paramref name="page"/>. Such a line has both when PowerShell writes its start and a native program its end, or when
+    /// the output was cut inside a character; a code page's own text hardly ever forms a UTF-8 character.</summary>
+    private static string ReadMixedLine(ReadOnlySpan<byte> line, Encoding page)
+    {
+        var text = new StringBuilder(line.Length);
+        int from = 0;
+        for (int i = 0; i < line.Length;)
+        {
+            if (line[i] < 0x80 || Rune.DecodeFromUtf8(line[i..], out Rune character, out int length) != OperationStatus.Done)
+            {
+                i++;
+                continue;
+            }
+            text.Append(page.GetString(line[from..i])).Append(character);
+            i += length;
+            from = i;
+        }
+        return text.Append(page.GetString(line[from..])).ToString();
     }
 
     /// <summary>The line of UTF-16 at the start of <paramref name="bytes"/>, line break included, or null when it is not
@@ -663,9 +684,12 @@ internal sealed partial class Dispatcher
     // French Windows writes in numbers and before colons ("17ÿ635 octets").
     private const string NeutralSigns = " «»°‘’“”…–—€·ÿ";
 
+    private static bool IsBox(char c) => c is >= '\u2500' and <= '\u259F';
+
     /// <summary>How much a line read in the wrong code page would not look like text: each character outside ASCII
     /// counts +1 when it is a letter, -2 when it is a capital inside a lowercase word ("exÚcution", "succŠs"), -1 when it
-    /// is another sign (box drawing "╔chec", "d‚j…", control characters), 0 for common typographic signs.</summary>
+    /// is another sign ("d‚j…", control characters), 0 for common typographic signs. A box-drawing character counts -1 inside
+    /// a word ("╔chec"), +1 next to another one ("├───", which the ANSI page reads as letters), else 0.</summary>
     internal static int TextScore(string line)
     {
         int score = 0;
@@ -673,7 +697,12 @@ internal sealed partial class Dispatcher
         {
             char c = line[i];
             if (c < '\u0080' || NeutralSigns.Contains(c, StringComparison.Ordinal)) continue;
-            if (char.IsLower(c)) score++;
+            if (IsBox(c))
+            {
+                char before = i > 0 ? line[i - 1] : ' ', after = i + 1 < line.Length ? line[i + 1] : ' ';
+                score += IsBox(before) || IsBox(after) ? 1 : char.IsLetter(before) || char.IsLetter(after) ? -1 : 0;
+            }
+            else if (char.IsLower(c)) score++;
             else if (char.IsUpper(c)) score += i > 0 && char.IsLower(line[i - 1]) ? -2 : 1;
             else score--;
         }

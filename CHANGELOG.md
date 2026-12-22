@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- A line that PowerShell starts and a native program ends (`Write-Host 'Résultat : ' -NoNewline; cmd /c ...`), or that was
+  cut inside a character, keeps its accents.
+- Lines that native programs draw come back as such (`├───`), not as `ÃÄÄÄ`.
+
 ## [1.7.4] - 2026-12-22
 
 ### Fixed
