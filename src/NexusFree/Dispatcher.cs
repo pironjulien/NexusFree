@@ -659,7 +659,9 @@ internal sealed partial class Dispatcher
     }
 
     // Typographic signs that are neither a clue nor a fault: both pages decode some of them from the other's letters.
-    private const string NeutralSigns = " «»°‘’“”…–—€·";
+    // "ÿ" is one: no French or English line has it, but it is how the ANSI page reads the OEM no-break space (0xFF), which
+    // French Windows writes in numbers and before colons ("17ÿ635 octets").
+    private const string NeutralSigns = " «»°‘’“”…–—€·ÿ";
 
     /// <summary>How much a line read in the wrong code page would not look like text: each character outside ASCII
     /// counts +1 when it is a letter, -2 when it is a capital inside a lowercase word ("exÚcution", "succŠs"), -1 when it

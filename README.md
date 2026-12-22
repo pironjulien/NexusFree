@@ -51,7 +51,7 @@ after a single elevation at install time.
 - `free(command, as_user=false, timeout_seconds=600)`: runs a PowerShell command line under `SYSTEM`, or with
   `as_user=true` elevated as the signed-in user (`winget`, `HKCU`, the user profile; that account must be signed in,
   and this mode is not available under Administrator Protection), and returns its exit code and
-  output, standard error apart. The exit code is the real one of the last program run (an installer's 3010 stays 3010),
+  output, standard error apart. The exit code is that of the last statement, a program's own code kept (an installer's 3010 stays 3010),
   and a command that ends with 0 after writing to standard error says so. Cancelling the call stops the command and the processes it started; a wait that times
   out leaves it running, 24 hours at most. In an app with MCP background tasks (Claude Code), a command that ends within
   10 seconds is answered directly; a longer one goes on as a task that ends with the command.

@@ -193,6 +193,9 @@ public sealed class DispatcherTests : IDisposable
     [InlineData(850, "Tentative d'arrêt du service")]
     [InlineData(850, "Déjà à jour, succès")]
     [InlineData(850, "ÉCHEC : accès refusé")]
+    [InlineData(850, "17\u00A0635 octets")] // the no-break space alone came back as "ÿ"
+    [InlineData(850, "0 Rép(s)  402\u00A0110\u00A0173\u00A0184 octets libres")]
+    [InlineData(850, "suffixes\u00A0DNS propres à la connexion\u00A0:")]
     public void Output_Lines_In_The_Ansi_Or_The_Oem_Page_Are_Both_Read(int codePage, string line)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
