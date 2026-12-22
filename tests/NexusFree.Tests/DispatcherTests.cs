@@ -195,6 +195,7 @@ public sealed class DispatcherTests : IDisposable
     [InlineData(850, "ÉCHEC : accès refusé")]
     [InlineData(850, "├───Dossier")] // drawn lines
     [InlineData(850, "│   └───Sous-dossier")]
+    [InlineData(850, "┌──┐ ├──┤ └──┘ ╔══╗ ╠══╣ ╚══╝")] // "─┐" is also a UTF-8 character
     [InlineData(1252, "À vérifier")]
     [InlineData(850, "17\u00A0635 octets")] // the no-break space alone came back as "ÿ"
     [InlineData(850, "0 Rép(s)  402\u00A0110\u00A0173\u00A0184 octets libres")]

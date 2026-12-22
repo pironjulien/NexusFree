@@ -612,7 +612,9 @@ internal sealed partial class Dispatcher
         int from = 0;
         for (int i = 0; i < line.Length;)
         {
-            if (line[i] < 0x80 || Rune.DecodeFromUtf8(line[i..], out Rune character, out int length) != OperationStatus.Done)
+            if (line[i] < 0x80 || Rune.DecodeFromUtf8(line[i..], out Rune character, out int length) != OperationStatus.Done
+                // The end of a drawn line ("──┐") is one by chance.
+                || (length == 2 && i > 0 && page.GetString(line.Slice(i - 1, 3)).All(IsBox)))
             {
                 i++;
                 continue;
