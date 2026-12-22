@@ -2,14 +2,10 @@
 
 ## Pitfalls
 
-- A self-contained single-file .NET exe loads its assemblies from its own path on first use. Updating it by renaming
-  the running exe (`.old-xxxx`) and copying the new one to the same path breaks the processes already running (empty
-  error, `FileNotFoundException`). Up to 1.3.x, `SelfImage.Pin` loaded the whole assembly graph at startup to avoid it;
-  since 1.4.0 the engine is Native AOT (one native image mapped by Windows, nothing loaded later from its file), so
-  renaming a running engine aside is safe (`UpdateWhileRunningTests` proves it on the release build). Preloading the
-  reference graph is not enough: the 1.3.4 dispatcher still crashed after its replacement on `System.Private.Uri`,
-  loaded later by System.Text.Json through a type forward (08/11/2026). Any Nexus C# product updated by renaming its
-  running exe should be Native AOT: AI sessions keep their MCP server running for hours while updates replace the exe.
+- Keep the engine Native AOT: updates rename the running exe aside while AI sessions keep it running for hours, and a
+  single-file .NET exe then crashes when it loads an assembly late (preloading the graph was tried in 1.3.x and did not
+  suffice). `UpdateWhileRunningTests` proves it on the release build. The same holds for any Nexus C# product updated
+  this way.
 - The installation lives in the engine (`Installer.cs`, `SystemSetup.cs`); `install.ps1` only compiles from source when
   needed and starts `NexusFree.exe --install`. The elevated test of `SetupTests` registers a real task with its own
   name and folders: it runs on the (elevated) CI runners; locally, run the built test exe through `free`
