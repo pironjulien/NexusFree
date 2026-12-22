@@ -68,6 +68,22 @@ public class JournalTests
     [InlineData("Could not find file 'C:\\private\\name.txt'.", "Could not find file")]
     public void CleanError_KeepsApostrophesAndCutsAtQuotes(string raw, string expected) => Assert.Equal(expected, Journal.CleanError(raw));
 
+    /// <summary>Two AI sessions writing at once: the second line was dropped without a word.</summary>
+    [Fact]
+    public async Task Write_WaitsForAnotherSessionWritingItsLine()
+    {
+        Journal.Write("codex", "free", "whoami", "req-first", true, 0, 1);
+        string file = Path.Combine(TestEnvironment.JournalHome, "free", "codex", $"{DateTime.UtcNow:yyyy-MM}.jsonl");
+        Task written;
+        using (new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.Read))
+        {
+            written = Task.Run(() => Journal.Write("codex", "free", "whoami", "req-second", true, 0, 1), TestContext.Current.CancellationToken);
+            await Task.Delay(50, TestContext.Current.CancellationToken);
+        }
+        await written;
+        Assert.Contains("req-second", File.ReadLines(file).Last(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Write_CreatesStandardJsonlRow()
     {

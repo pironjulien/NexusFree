@@ -98,7 +98,7 @@ $r = 'https://github.com/pironjulien/NexusFree/releases/latest/download'
 Invoke-WebRequest "$r/get.ps1" -OutFile get.ps1
 Invoke-WebRequest "$r/SHA256SUMS.txt" -OutFile SHA256SUMS.txt
 (Get-FileHash get.ps1 -Algorithm SHA256).Hash    # must equal the get.ps1 line of SHA256SUMS.txt
-gh attestation verify get.ps1 --repo pironjulien/NexusFree   # optional: provenance
+gh attestation verify get.ps1 --repo pironjulien/NexusFree --signer-repo pironjulien/NexusSystem   # optional: provenance
 powershell -NoProfile -ExecutionPolicy Bypass -File .\get.ps1
 ```
 

@@ -57,7 +57,7 @@ internal static class Installer
                 throw new InstallException($"NexusFree is not ready: {status["taskStatus"]}");
         }
 
-        Console.WriteLine("NexusFree installed.");
+        Console.WriteLine(apply ? "NexusFree installed." : "Engine copied. Nothing can run elevated yet on a new PC: --install --apply (install.ps1 -Apply) sets up the SYSTEM side.");
         return 0;
     }
 

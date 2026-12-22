@@ -148,7 +148,12 @@ public static partial class Journal
             lock (Gate)
             {
                 Directory.CreateDirectory(dir);
-                File.AppendAllText(file, row.ToJsonString() + "\n", new UTF8Encoding(false));
+                string line = row.ToJsonString() + "\n";
+                for (int attempt = 0; ; attempt++)
+                {
+                    try { File.AppendAllText(file, line, new UTF8Encoding(false)); break; }
+                    catch (IOException) when (attempt < 40) { Thread.Sleep(5); } // another AI session is writing its own line
+                }
             }
         }
         catch (Exception)

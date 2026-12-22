@@ -138,7 +138,8 @@ public static class Program
                                    (24 hours at most) and print its output (Ctrl+C stops it)
           --result <id>            result of a request whose wait timed out (exit code 259 while it still runs)
           --status                state of the elevation bridge, as JSON
-          --install [--apply]      install for this account (--apply writes the AI apps' configuration)
+          --install [--apply]      copy the engine for this account; with --apply, install it for real: the SYSTEM
+                                   side (one UAC prompt the first time) and Antigravity's plugin
           --version, -v            version
           --help, -h               this help
         """;

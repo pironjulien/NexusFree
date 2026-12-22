@@ -31,7 +31,7 @@ internal sealed partial class Dispatcher
     // [Console]::OutputEncoding, which PowerShell uses to decode a native program's output captured in a variable or a
     // pipe, keeps the console code page: the OEM page that sc.exe, iisreset and the other native programs write (forced
     // to UTF-8, it turned their accents into replacement characters nobody could read back).
-    private const string Prelude = "$ProgressPreference = 'SilentlyContinue'; $env:NO_COLOR = '1'; if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' }; "
+    internal const string Prelude = "$ProgressPreference = 'SilentlyContinue'; $env:NO_COLOR = '1'; if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' }; "
         + "$OutputEncoding = [Text.UTF8Encoding]::new($false); & { $utf8 = [Text.UTF8Encoding]::new($false); "
         + "$out = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), $utf8); $out.AutoFlush = $true; [Console]::SetOut($out); "
         + "$err = [IO.StreamWriter]::new([Console]::OpenStandardError(), $utf8); $err.AutoFlush = $true; [Console]::SetError($err) }; ";
@@ -75,13 +75,24 @@ internal sealed partial class Dispatcher
             }
             return $true
         }
+        function NexusFreeReads($command) {
+            $wrong = $null; $null = [Management.Automation.Language.Parser]::ParseInput($command, [ref]$null, [ref]$wrong)
+            if (-not $wrong) { return $true }
+            $at = [Math]::Min($wrong[0].Extent.StartLineNumber, ($command.TrimEnd() -split '\r?\n').Count)
+            [Console]::Error.WriteLine("Syntax error, nothing ran. Line ${at}: $(($command -split '\r?\n')[$at - 1].Trim())"); [Console]::Error.WriteLine($wrong[0].Message)
+            return $false
+        }
         function NexusFreeLeft($read) {
             Set-StrictMode -Off; $ErrorActionPreference = 'Continue'
-            if (-not $read) { return 1 }
+            if ($global:NexusFreeEnded) { return }
             if ($global:LASTEXITCODE) { NexusFreeNote }
-            return 0
+            $Host.SetShouldExit($(if ($read) { 0 } else { 1 }))
         }
         function NexusFreeEnd($worked, $text) {
+            $global:NexusFreeEnded = $true
+            $Host.SetShouldExit((NexusFreeCode $worked $text))
+        }
+        function NexusFreeCode($worked, $text) {
             Set-StrictMode -Off; $ErrorActionPreference = 'Continue'
             if (-not $global:LASTEXITCODE) { if ($worked) { return 0 } else { return 1 } }
             $ast = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$null)
@@ -98,17 +109,22 @@ internal sealed partial class Dispatcher
 
         """;
 
-    /// <summary>Added after the command. Two line breaks first: they end a trailing comment and a trailing backtick.</summary>
-    private const string Epilogue = "\n\nexit (NexusFreeEnd $? $NexusFreeText)";
+    /// <summary>Added after the command. Two line breaks first: they end a trailing comment and a trailing backtick. The
+    /// code is given to the host, never with <c>exit</c>: PowerShell holds the first rows of a table until the command's
+    /// output ends, and <c>exit</c> threw them away with all that followed them (1.7.1 and 1.7.2 answered
+    /// <c>Get-Service | Select-Object Name, Status</c> with nothing and exit code 0).</summary>
+    private const string Epilogue = "\n\nNexusFreeEnd $? $NexusFreeText";
 
     /// <summary>What the shell is started with: the command's file, never the command itself, which Windows' event logs
     /// would keep with the command line, readable by the PC's other accounts. The file starts with the functions: Windows
-    /// PowerShell 5.1 puts this text before each error the command writes. <c>NexusFreeLeft</c> is reached only when the
-    /// command could not be read as PowerShell (1) or when it left with <c>return</c> (0).</summary>
+    /// PowerShell 5.1 puts this text before each error the command writes. The command is read by itself first: one
+    /// that is cut short ("... |") would otherwise take what follows it for its end, and run. <c>NexusFreeLeft</c> only
+    /// acts for a command that left with <c>return</c>.</summary>
     private static string Bootstrap(string scriptFile) => Prelude
         + $"$NexusFreeText = [IO.File]::ReadAllText('{scriptFile.Replace("'", "''", StringComparison.Ordinal)}', [Text.Encoding]::UTF8); "
         + $"Invoke-Expression $NexusFreeText.Substring(0, {Functions.Length}); $NexusFreeText = $NexusFreeText.Substring({Functions.Length}); "
-        + "Invoke-Expression $NexusFreeText; exit (NexusFreeLeft $?)";
+        + $"if (-not (NexusFreeReads $NexusFreeText.Substring(0, $NexusFreeText.Length - {Epilogue.Length - 2}))) {{ exit 1 }}; "
+        + "Invoke-Expression $NexusFreeText; NexusFreeLeft $?";
 
     private static readonly UTF8Encoding Utf8NoBom = new(false);
 

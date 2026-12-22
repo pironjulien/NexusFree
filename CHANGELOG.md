@@ -5,6 +5,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.3] - 2026-12-22
+
+### Fixed
+- Tables come back. Since 1.7.1, a command that ended in objects of one to four properties
+  (`Get-Service | Select-Object Name, Status`) could answer with nothing and exit code 0, and lost all it wrote after
+  them, errors included. A test now compares the output of everyday commands with that of PowerShell alone.
+- A syntax error names its line. A command cut short (`... |`, `$x =`) is refused as PowerShell alone refuses it: it ran,
+  with exit code 0.
+- The shared journal no longer drops a line when two AI sessions write at the same moment.
+- The documented provenance check of `get.ps1` works: it lacked `--signer-repo`, and failed on a genuine release.
+- `--help` says what `--install --apply` does, and `--install` alone no longer claims that NexusFree is installed. The tool
+  says that Windows PowerShell 5.1 is used when PowerShell 7 is not installed.
+
 ## [1.7.2] - 2026-12-22
 
 ### Fixed
@@ -436,7 +449,8 @@ runs the command as `SYSTEM`.
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.2...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.3...HEAD
+[1.7.3]: https://github.com/pironjulien/NexusFree/compare/v1.7.2...v1.7.3
 [1.7.2]: https://github.com/pironjulien/NexusFree/compare/v1.7.1...v1.7.2
 [1.7.1]: https://github.com/pironjulien/NexusFree/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/pironjulien/NexusFree/compare/v1.6.9...v1.7.0

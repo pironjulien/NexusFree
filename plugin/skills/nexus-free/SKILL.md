@@ -31,7 +31,7 @@ MCP server for universal elevation shared by Claude, Codex and Antigravity.
 ### `free(command, as_user=false, timeout_seconds=600)`
 Runs any PowerShell command or binary with `SYSTEM` rights, without any UAC window.
 * `command` (required): exact PowerShell command, binary or script call to run elevated. It runs in PowerShell 7
-  (`pwsh`), never in cmd:
+  (`pwsh`) when it is installed for all users, else in Windows PowerShell 5.1, never in cmd:
   - call a program with `& "C:\path\tool.exe" args`;
   - `&` is not a cmd chain (it starts a background job): use `;` or `if ($?) { ... }`;
   - avoid a nested `powershell -Command "...$..."` (`pwsh` expands `$` first): prefer `-File` or single quotes;

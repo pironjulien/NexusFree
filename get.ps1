@@ -1,7 +1,7 @@
 # NexusFree for Windows 10/11 (Windows PowerShell 5.1 or PowerShell 7), nothing else to install (the engine is one
 # self-contained executable). Run it as the account that will use NexusFree, as a file, never from memory: download
 # get.ps1 and SHA256SUMS.txt from the latest release, compare get.ps1's SHA-256 with its line in SHA256SUMS.txt
-# (provenance: `gh attestation verify get.ps1 --repo pironjulien/NexusFree`), then
+# (provenance: `gh attestation verify get.ps1 --repo pironjulien/NexusFree --signer-repo pironjulien/NexusSystem`), then
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\get.ps1
 #
 # It downloads the latest release's NexusFree-win-x64.zip or NexusFree-win-arm64.zip (this PC's architecture), checks

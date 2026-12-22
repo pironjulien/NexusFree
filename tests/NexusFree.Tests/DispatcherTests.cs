@@ -389,6 +389,73 @@ public sealed class DispatcherTests : IDisposable
         finally { System.Globalization.CultureInfo.CurrentCulture = before; }
     }
 
+    /// <summary>What a command writes is what PowerShell alone writes, in the same order. 1.7.1 and 1.7.2 lost every table
+    /// of objects with fewer than five properties, and all that came after it, with exit code 0.</summary>
+    [Theory]
+    [InlineData("Get-Service Spooler, W32Time | Select-Object Name, StartType")]
+    [InlineData("[pscustomobject]@{ A = 1; B = 2 }; 'after'")]
+    [InlineData("[pscustomobject]@{ A = 1; B = 2 }; Get-Item C:\\nexusfree-absent")]
+    [InlineData("[pscustomobject]@{ A = 1; B = 2 }; cmd /c exit 0")]
+    [InlineData("[pscustomobject]@{ A = 1; B = 2 }; return")]
+    [InlineData("[pscustomobject]@{ A = 1; B = 2 }\nthrow 'x'")]
+    [InlineData("[pscustomobject]@{ A = 1; B = 2; C = 3; D = 4; E = 5; F = 6 }")]
+    [InlineData("1..3 | Group-Object { $_ % 2 } | Select-Object Name, Count; Get-ChildItem C:\\Windows\\System32\\drivers\\etc")]
+    [InlineData("Write-Warning 'w'; @{ k = 'v' }; Write-Host 'host'; [Console]::WriteLine('console'); Write-Output 'été' 'ß'; $null; ''; 'fin'")]
+    [InlineData("function F($n) { if ($n) { $n; F ($n - 1) } }; F 3; $x = @'\nhere $x\n'@; $x")]
+    [InlineData("1..2000 | ForEach-Object { \"line $_\" }")]
+    public async Task Output_Is_The_Same_As_PowerShell_Alone(string command)
+    {
+        foreach (string shell in new[] { Dispatcher.FindPowerShell(), Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe") })
+        {
+            var (exitCode, output, _, errorAt) = await new Dispatcher(_spool, [], shell).RunCommandAsync(command);
+            var start = new System.Diagnostics.ProcessStartInfo(shell) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8 };
+            foreach (string argument in new[] { "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(Dispatcher.Prelude + command)) }) start.ArgumentList.Add(argument);
+            using var alone = System.Diagnostics.Process.Start(start)!;
+            alone.StandardInput.Close();
+            Task<string> errors = alone.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
+            string expected = await alone.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+            bool failed = (await errors).Trim().Length > 0;
+            await alone.WaitForExitAsync(TestContext.Current.CancellationToken);
+            Assert.True(failed || expected.Trim().Length > 0); // a thrown error drops the table, there too
+            Assert.Equal(expected.Trim(), (errorAt < 0 ? output : output[..errorAt]).Trim());
+            Assert.Equal(failed, errorAt >= 0);
+            Assert.Equal(alone.ExitCode, exitCode);
+        }
+    }
+
+    [Theory]
+    [InlineData("[pscustomobject]@{ A = 1; B = 2 }; cmd /c exit 3010", 3010)]
+    [InlineData("[pscustomobject]@{ A = 1; B = 2 }; & cmd /c exit -1978335140", -1978335140)]
+    public async Task A_Table_And_The_Programs_Exit_Code_Both_Come_Back(string command, int expected)
+    {
+        var (exitCode, output, _, _) = await For().RunCommandAsync(command);
+        Assert.Equal(expected, exitCode);
+        Assert.Contains("1 2", output, StringComparison.Ordinal);
+    }
+
+    /// <summary>A long script with a missing bracket came back without saying where.</summary>
+    [Fact]
+    public async Task A_Syntax_Error_Names_Its_Line()
+    {
+        var (exitCode, output, _, _) = await For().RunCommandAsync("$a = 1\r\nforeach ($i in 1..3) {\r\n  if ($i -eq 2 { 'x' }\r\n}");
+        Assert.Equal(1, exitCode);
+        Assert.Contains("Line 3: if ($i -eq 2 { 'x' }", output, StringComparison.Ordinal);
+    }
+
+    /// <summary>A command cut short took NexusFree's own ending for its last part, and ran with exit code 0.</summary>
+    [Theory]
+    [InlineData("[Console]::WriteLine('ran'); 1 |")]
+    [InlineData("[Console]::WriteLine('ran'); $x =")]
+    [InlineData("[Console]::WriteLine('ran')\n$l = @(1, 2")]
+    [InlineData("[Console]::WriteLine('ran'); if (")]
+    public async Task A_Command_Cut_Short_Does_Not_Run(string command)
+    {
+        var (exitCode, output, _, errorAt) = await For().RunCommandAsync(command);
+        Assert.Equal((1, 0), (exitCode, errorAt));
+        Assert.DoesNotContain("NexusFreeEnd", output, StringComparison.Ordinal);
+        Assert.Contains($"Line {command.Count(c => c == '\n') + 1}: ", output, StringComparison.Ordinal);
+    }
+
     /// <summary>The same with Windows PowerShell, used when PowerShell 7 is not installed.</summary>
     [Theory]
     [InlineData("cmd /c exit 3010", 3010)]

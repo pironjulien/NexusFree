@@ -20,7 +20,7 @@ internal static class Strings
         "Direct route for any Windows command, binary or script that needs Administrator / SYSTEM elevation, without a UAC prompt. The choice depends on the privileges needed, not on the command's name. Runs the requested operation; no non-elevated attempt and no free_status call are needed first.";
 
     internal static string CommandDescription =>
-        "The PowerShell 7 (pwsh) command to run with SYSTEM elevation; it is never cmd. Call a program with & \"C:\\path\\tool.exe\" args. & is not a cmd chain (it starts a background job): use ; or if ($?). Avoid nested powershell -Command \"...$...\" (pwsh expands $ first): prefer -File or single quotes. Run a UTF-8 script without BOM with pwsh -File, not powershell.exe 5.1. The exit code is that of the last statement: an earlier error leaves it at 0 and shows under [Standard error].";
+        "The PowerShell command to run with SYSTEM elevation, in PowerShell 7 (pwsh) when it is installed for all users, else in Windows PowerShell 5.1; it is never cmd. Call a program with & \"C:\\path\\tool.exe\" args. & is not a cmd chain (it starts a background job): use ; or if ($?). Avoid nested powershell -Command \"...$...\" (pwsh expands $ first): prefer -File or single quotes. Run a UTF-8 script without BOM with pwsh -File, not powershell.exe 5.1. The exit code is that of the last statement: an earlier error leaves it at 0 and shows under [Standard error].";
 
     internal static string AsUserDescription =>
         "Default false: runs as SYSTEM. true: runs elevated as the signed-in user, without any window, for what belongs to the user's account: winget, HKCU, the user profile and its files.";
