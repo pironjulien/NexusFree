@@ -145,8 +145,8 @@ public sealed class McpServer
         else Journal.Write(CurrentAgent, "free", command, res.Id, res.Success, res.ExitCode, ms, res.Error, asUser: asUser);
     }
 
-    /// <summary>The journal line of a <c>free_result</c> call: the outcome it read for the command (<c>✓</c> or <c>✗</c>
-    /// with its cause), <c>~</c> while it still runs or waits, <c>✗</c> for an unknown or invalid id.</summary>
+    /// <summary>The journal line of a <c>free_result</c> call: the outcome it read for the command (<c>✓</c>, <c>✗</c>
+    /// with its cause, or <c>~</c> for a restart code), <c>~</c> while it still runs or waits, <c>✗</c> for an unknown or invalid id.</summary>
     internal static void JournalResult(string requestId, RequestStatus status, string text, double ms)
     {
         string? appel = status.State == RequestState.Invalid ? null : requestId;

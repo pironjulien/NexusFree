@@ -200,5 +200,28 @@ public sealed class LogTests : IDisposable
         Assert.Equal("✓", LastJournalLine()["issue"]?.ToString());
     }
 
+    /// <summary>An installer's 3010 or 1641 ("succeeded, restart needed") was journaled as a failure. The cause stays the
+    /// same whatever the command wrote to standard error.</summary>
+    [Theory]
+    [InlineData(3010, "")]
+    [InlineData(1641, "some warning")]
+    public void A_Restart_Code_Is_Unknown_With_A_Fixed_Cause(int code, string error)
+    {
+        string id = Engine.NewRequestId();
+        var result = new CommandResult { Id = id, ExitCode = code, Error = error };
+
+        McpServer.JournalFree("dism /online", result, 10);
+        var free = LastJournalLine();
+        Assert.Equal(id, free["appel"]?.ToString());
+        Assert.Equal("~", free["issue"]?.ToString());
+        Assert.Equal("redémarrage nécessaire", free["erreur"]?.ToString());
+
+        McpServer.JournalResult(id, new RequestStatus(RequestState.Done, result), "", 3);
+        var read = LastJournalLine();
+        Assert.Equal("free_result", read["action"]?.ToString());
+        Assert.Equal("~", read["issue"]?.ToString());
+        Assert.Equal("redémarrage nécessaire", read["erreur"]?.ToString());
+    }
+
     public void Dispose() => TestEnvironment.DeleteOwnTemporary(_spool);
 }

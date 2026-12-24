@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Exit codes 3010 and 1641 (usually: succeeded, restart needed) are journaled `~` (`redémarrage nécessaire`) instead of a
+  failure, for `free` and `free_result`.
+
 ## [1.7.7] - 2026-12-22
 
 ### Changed

@@ -38,6 +38,6 @@ guide keeps the points that matter most and adds what they do not say.
   the command. Read it with `free_status(id)` when `free` or `free_result` returns an error you cannot explain.
 - The shared journal `%USERPROFILE%\.nexus\journal\free\<agent>\<YYYY-MM>.jsonl`: one line per tool call, `appel` =
   the request id. `issue` is `✓` or `✗` (with a short `erreur`), `~` for a wait that timed out (`délai dépassé`: the
-  command keeps running) and for a `free_result` that found it still running or waiting; the `free_result` line that
-  reads the end carries the command's real outcome. A client that is not Claude, Codex or Antigravity is journaled
-  under `unknown`.
+  command keeps running), for a `free_result` that found it still running or waiting, and for exit codes 3010 and 1641
+  (`redémarrage nécessaire`); the `free_result` line that reads the end carries the command's real outcome. A client
+  that is not Claude, Codex or Antigravity is journaled under `unknown`.

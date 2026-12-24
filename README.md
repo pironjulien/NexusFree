@@ -69,7 +69,7 @@ after a single elevation at install time.
 - `%USERPROFILE%\.nexus\journal\free\<agent>\<YYYY-MM>.jsonl`, the Nexus tools' shared journal: one line per tool
   call, the request id as `appel`, the executable but never the command. A wait that times out is `~` (`délai
   dépassé`), not a failure: the command keeps running, and the `free_result` call that reads its end journals its real
-  outcome. `--exec` and `--result` are journaled too, under `NEXUS_AGENT` or `unknown`. A client other than Claude, Codex or Antigravity is journaled as `unknown`; `NEXUS_JOURNAL=0` turns it off.
+  outcome. Exit codes 3010 and 1641 are `~` too (`redémarrage nécessaire`). `--exec` and `--result` are journaled too, under `NEXUS_AGENT` or `unknown`. A client other than Claude, Codex or Antigravity is journaled as `unknown`; `NEXUS_JOURNAL=0` turns it off.
 
 ## 🚀 Install
 

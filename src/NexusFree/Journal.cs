@@ -44,8 +44,12 @@ public static partial class Journal
     /// <summary>The journal's agent for a client that is none of the three AI apps.</summary>
     public const string UnknownAgent = "unknown";
 
-    /// <summary>The journal's issue for an outcome not known yet (a wait that ran out, a command still running).</summary>
+    /// <summary>The journal's issue for an outcome not known: not yet (a wait that ran out, a command still running), or
+    /// not for sure (<see cref="RestartCause"/>).</summary>
     public const string Unknown = "~";
+
+    /// <summary>The journal's <c>erreur</c> for exit codes 3010 and 1641: only usually a success, so neither <c>✓</c> nor <c>✗</c>.</summary>
+    internal const string RestartCause = "redémarrage nécessaire";
 
     public static string NormalizeAgent(string agent)
     {
@@ -110,7 +114,7 @@ public static partial class Journal
     }
 
     /// <summary>One journal line. <paramref name="issue"/>, when given (<see cref="Unknown"/>), replaces the
-    /// <c>✓</c> / <c>✗</c> that <paramref name="success"/> gives.</summary>
+    /// <c>✓</c> / <c>✗</c> that <paramref name="success"/> gives, or the <c>~</c> of a restart code.</summary>
     public static void Write(string agent, string action, string? command, string? reqId, bool success, int exitCode, double ms, string? error = null, string? issue = null, bool asUser = false)
     {
         if (Environment.GetEnvironmentVariable("NEXUS_JOURNAL") is "0" or "off" or "false" or "no") return;
@@ -119,6 +123,7 @@ public static partial class Journal
         {
             var now = DateTimeOffset.UtcNow;
             string? app = action == "free" ? ExtractApp(command) : null;
+            if (issue is null && exitCode is (3010 or 1641)) (issue, error) = (Unknown, RestartCause);
             issue ??= success ? "✓" : "✗";
             // An empty error (a command that failed without writing to stderr) falls back to its exit code.
             string? errClean = issue == "✓" ? null : CleanError(string.IsNullOrWhiteSpace(error) ? (exitCode != 0 ? $"exit code {exitCode}" : null) : error);
