@@ -94,6 +94,50 @@ public sealed class DispatcherTests : IDisposable
         Assert.Empty(Directory.GetFiles(Folder("staging")));
     }
 
+    /// <summary>A scanner that opens a new file for a moment keeps it from being renamed. The request was then left in the
+    /// inbox, unanswered, until some later call ran it; the answer of a command that had run was lost.</summary>
+    [Theory]
+    [InlineData("inbox", ".json")]
+    [InlineData("outbox", ".json.tmp")]
+    public async Task A_File_Held_For_A_Moment_Loses_Neither_The_Request_Nor_The_Answer(string folder, string extension)
+    {
+        string request = Request("req-held", RequestJson("'fine'"));
+        string owner = Dispatcher.OwnerOf(request);
+        var scanner = new FileStream(Path.Combine(Folder(folder), "req-held" + extension), FileMode.OpenOrCreate, FileAccess.Read, FileShare.Read);
+        Task released = Task.Run(async () =>
+        {
+            await Task.Delay(folder == "inbox" ? 700 : 2500);
+            await scanner.DisposeAsync();
+        }, TestContext.Current.CancellationToken);
+        Assert.Equal(0, await For(owner).RunAsync());
+        await released;
+
+        Assert.Equal("fine", Answer("req-held")["output"]?.ToString().Trim());
+        Assert.Empty(Directory.GetFiles(Folder("inbox")));
+        Assert.Single(Directory.GetFiles(Folder("outbox")));
+    }
+
+    /// <summary>A request no dispatcher took (the PC went off, the task did not start) stayed in the inbox: the next call,
+    /// days later, ran its command under SYSTEM too.</summary>
+    [Fact]
+    public async Task A_Request_Left_Over_From_Another_Day_Never_Runs()
+    {
+        string marker = Path.Combine(_spool, "ran.txt");
+        string command = $"Add-Content -LiteralPath '{marker}' -Value x";
+        string request = Request("req-old", RequestJson(command));
+        string owner = Dispatcher.OwnerOf(request);
+        File.SetLastWriteTimeUtc(request, DateTime.UtcNow - Engine.AnswerLifetime - TimeSpan.FromMinutes(1));
+        File.SetLastWriteTimeUtc(Request("req-recent", RequestJson(command)), DateTime.UtcNow - TimeSpan.FromHours(23));
+        Assert.Equal(0, await For(owner).RunAsync());
+
+        Assert.Single(File.ReadAllLines(marker)); // the recent one's
+        Assert.True(Answer("req-recent")["success"]!.GetValue<bool>());
+        Assert.False(Answer("req-old")["success"]!.GetValue<bool>());
+        Assert.NotEqual("", Answer("req-old")["error"]!.ToString());
+        Assert.Contains("Request req-old refused", File.ReadAllText(Path.Combine(Folder("logs"), "elevation.log")), StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(Folder("staging")));
+    }
+
     /// <summary>What a dispatcher ended before its answer left in staging (a command's text) is removed by the next run;
     /// what a live dispatcher is working on stays.</summary>
     [Fact]
@@ -378,6 +422,18 @@ public sealed class DispatcherTests : IDisposable
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         Assert.Equal(text, Dispatcher.DecodeOutput(Encoding.UTF8.GetBytes(text), Encoding.GetEncoding(850), Encoding.GetEncoding(1252)));
+    }
+
+    /// <summary>Each line with a NUL was looked at as UTF-16 with the 64 KB that follow it: a megabyte of them took ten
+    /// seconds to answer, on a command already ended.</summary>
+    [Fact]
+    public void Many_Lines_With_A_Nul_Are_Read_At_Once()
+    {
+        string text = string.Concat(Enumerable.Repeat("name\0value of it\n", 60_000));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        string read = Dispatcher.DecodeOutput(Encoding.UTF8.GetBytes(text), Dispatcher.OemEncoding(), Dispatcher.AnsiEncoding());
+        Assert.InRange(clock.Elapsed.TotalSeconds, 0, 2);
+        Assert.Equal(text, read);
     }
 
     [Fact]

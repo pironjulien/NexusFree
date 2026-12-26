@@ -156,6 +156,48 @@ public sealed class SetupTests : IDisposable
         Assert.False(File.Exists(target + ".old-12345678"));
     }
 
+    /// <summary>PowerShell also takes the typographic apostrophes for quotes: an update from such a folder was a syntax
+    /// error, and the end of the folder's name was read as a command.</summary>
+    [Theory]
+    [InlineData('\'')]
+    [InlineData('\u2018')]
+    [InlineData('\u2019')]
+    [InlineData('\u201A')]
+    [InlineData('\u201B')]
+    public async Task The_Setup_Command_Runs_From_A_Folder_With_An_Apostrophe(char apostrophe)
+    {
+        string folder = Directory.CreateDirectory(Path.Join(root, $"O{apostrophe}Brien")).FullName;
+        Directory.CreateDirectory(Path.Join(root, "staging"));
+        string engine = Path.Join(folder, "engine.cmd");
+        File.WriteAllText(engine, "@echo %1 %3\r\n@exit /b 7\r\n");
+        var (exitCode, output, _, _) = await new Dispatcher(root, [], Dispatcher.FindPowerShell()).RunCommandAsync(Installer.SetupCommand(engine, Account));
+        Assert.Equal((7, "--setup-system " + Account), (exitCode, output.Trim()));
+    }
+
+    /// <summary>An update rewrote config.json in place: a dispatcher starting at that moment found no authorized account and
+    /// left its request unanswered, one reading it made the update fail, and a power cut could leave it empty.</summary>
+    [Fact]
+    public async Task The_Authorized_Account_Is_Never_Missing_During_An_Update()
+    {
+        string config = Path.Join(root, "config.json");
+        SystemSetup.WriteConfig(config, User);
+        using (new FileStream(config, FileMode.Open, FileAccess.Read, FileShare.Read))
+            SystemSetup.WriteConfig(config, User); // an update while a dispatcher reads it
+        Assert.Equal(User.Value, Dispatcher.ReadAuthorizedSid(config));
+
+        // Another account: waits for whoever reads the file, then replaces it whole.
+        var reader = new FileStream(config, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Task released = Task.Run(async () =>
+        {
+            await Task.Delay(400);
+            await reader.DisposeAsync();
+        }, TestContext.Current.CancellationToken);
+        SystemSetup.WriteConfig(config, SystemSetup.System);
+        await released;
+        Assert.Equal(SystemSetup.System.Value, Dispatcher.ReadAuthorizedSid(config));
+        Assert.Single(Directory.GetFiles(root));
+    }
+
     /// <summary>A copy that failed left no dispatcher at all: the old one was already gone.</summary>
     [Fact]
     public void Replace_leaves_the_target_in_place_when_the_new_file_cannot_be_copied()

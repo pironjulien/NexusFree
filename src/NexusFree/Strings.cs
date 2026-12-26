@@ -107,6 +107,8 @@ internal static class Strings
 
     internal static string InvalidRequest => T("Invalid request: a field has the wrong type.", "Requête invalide : un champ n'est pas du bon type.");
 
+    internal static string RequestFailed(string message) => T($"The request failed: {message}", $"La requête a échoué : {message}");
+
     internal static string ErrorLine(string error) => T($"[Error] {error}", $"[Erreur] {error}");
 
     internal static string UnknownTool(string name) => T($"Unknown tool: {name}", $"Outil inconnu : {name}");
@@ -167,6 +169,10 @@ internal static class Strings
     internal static string NoElevatedToken => T(
         "The user's account has no elevated rights of its own (not an administrator, or Windows Administrator Protection is on): as_user cannot be used. Nothing ran.",
         "Le compte de l'utilisateur n'a pas de droits élevés à lui (pas administrateur, ou protection administrateur de Windows active) : as_user est inutilisable. Rien n'a été exécuté.");
+
+    internal static string RequestTooOld => T(
+        "Request left waiting for more than 24 hours: nothing ran. Send it again if it is still wanted.",
+        "Requête restée en attente plus de 24 heures : rien n'a été exécuté. La renvoyer si elle est toujours voulue.");
 
     internal static string RequestWithoutCommand => T(
         "Request without a command ('command' missing or empty).",

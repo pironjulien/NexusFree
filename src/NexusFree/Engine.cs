@@ -235,22 +235,26 @@ public sealed class Engine
 
     /// <summary>Drops request <paramref name="id"/> in the inbox, starts the SYSTEM task and waits for its answer.
     /// <paramref name="ct"/> only abandons the wait; <paramref name="stop"/> stops the command.</summary>
-    internal static async Task<CommandResult> ExecuteAsync(string command, string id, TimeSpan timeout, bool asUser, bool keep, CancellationToken ct, CancellationToken stop = default)
+    internal static Task<CommandResult> ExecuteAsync(string command, string id, TimeSpan timeout, bool asUser, bool keep, CancellationToken ct, CancellationToken stop = default) =>
+        ExecuteAsync(InboxDir, OutboxDir, () => SystemTask.Run(TaskName), command, id, timeout, asUser, keep, ct, stop);
+
+    /// <summary>The same on the spool and with the task start given by the caller (the tests have their own).</summary>
+    internal static async Task<CommandResult> ExecuteAsync(string inboxDir, string outboxDir, Action startTask, string command, string id, TimeSpan timeout, bool asUser, bool keep, CancellationToken ct, CancellationToken stop)
     {
         if (string.IsNullOrWhiteSpace(command))
         {
             return new CommandResult { Id = "none", Success = false, ExitCode = 1, Error = Strings.EmptyCommand };
         }
 
-        if (!Directory.Exists(InboxDir))
+        if (!Directory.Exists(inboxDir))
         {
-            return new CommandResult { Id = "none", Success = false, ExitCode = 1, Error = Strings.SpoolMissing(InboxDir) };
+            return new CommandResult { Id = "none", Success = false, ExitCode = 1, Error = Strings.SpoolMissing(inboxDir) };
         }
 
-        PruneOutbox(OutboxDir, DateTime.UtcNow);
-        PruneStopRequests(InboxDir, DateTime.UtcNow);
+        PruneOutbox(outboxDir, DateTime.UtcNow);
+        PruneStopRequests(inboxDir, DateTime.UtcNow);
 
-        string inFile = Path.Combine(InboxDir, $"{id}.json");
+        string inFile = Path.Combine(inboxDir, $"{id}.json");
 
         var reqObj = new JsonObject
         {
@@ -263,23 +267,23 @@ public sealed class Engine
         await File.WriteAllTextAsync(inFile, reqObj.ToJsonString(), Encoding.UTF8, ct);
         if (stop.IsCancellationRequested)
         {
-            // Stopped before the task was even started: the request is taken back, nothing runs.
-            try { File.Delete(inFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            return new CommandResult { Id = id, Success = false, ExitCode = CancelledExitCode, Stopped = true, Error = Strings.StoppedBeforeStart };
+            // Stopped before the task was even started: the request is taken back, unless another call's dispatcher has it.
+            return await StopAsync(inboxDir, Path.Combine(outboxDir, $"{id}.json"), id, StopGrace, keep);
         }
 
         // Start the SYSTEM scheduled task.
         try
         {
-            SystemTask.Run(TaskName);
+            startTask();
         }
         catch (Exception ex) when (ex is COMException or UnauthorizedAccessException or InvalidOperationException or InvalidCastException or FileNotFoundException)
         {
-            try { File.Delete(inFile); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            return new CommandResult { Id = id, Success = false, ExitCode = 1, NotStarted = true, Error = Strings.TriggerFailed(TaskName, ex.Message) };
+            // Gone from the inbox: another call's dispatcher took it and runs it. Its answer is waited for.
+            if (Withdraw(inboxDir, id) || File.Exists(inFile))
+                return new CommandResult { Id = id, Success = false, ExitCode = 1, NotStarted = true, Error = Strings.TriggerFailed(TaskName, ex.Message) };
         }
 
-        return await WaitOrStopAsync(InboxDir, OutboxDir, id, timeout, StopGrace, ct, stop, keep);
+        return await WaitOrStopAsync(inboxDir, outboxDir, id, timeout, StopGrace, ct, stop, keep);
     }
 
     /// <summary>Waits for the answer to <paramref name="id"/>; when <paramref name="stop"/> is cancelled first, asks the
@@ -301,13 +305,7 @@ public sealed class Engine
     /// </summary>
     internal static async Task<CommandResult> StopAsync(string inboxDir, string outFile, string id, TimeSpan grace, bool keep = false)
     {
-        try
-        {
-            // Opened alone and deleted on close: either this takes the request, or a dispatcher already moved it.
-            new FileStream(Path.Combine(inboxDir, $"{id}.json"), FileMode.Open, FileAccess.Read, FileShare.None, 1, FileOptions.DeleteOnClose).Dispose();
-            return new CommandResult { Id = id, Success = false, ExitCode = CancelledExitCode, Stopped = true, Error = Strings.StoppedBeforeStart };
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // taken by a dispatcher
+        if (Withdraw(inboxDir, id)) return new CommandResult { Id = id, Success = false, ExitCode = CancelledExitCode, Stopped = true, Error = Strings.StoppedBeforeStart };
 
         string marker = Path.Combine(inboxDir, id + CancelExtension);
         try { await File.WriteAllBytesAsync(marker, []); }
@@ -326,6 +324,18 @@ public sealed class Engine
         return answer;
     }
 
+    /// <summary>Takes request <paramref name="id"/> back from the inbox: true when it was still there, and nothing runs.
+    /// Opened alone and deleted on close: either this takes the request, or a dispatcher already moved it.</summary>
+    private static bool Withdraw(string inboxDir, string id)
+    {
+        try
+        {
+            new FileStream(Path.Combine(inboxDir, $"{id}.json"), FileMode.Open, FileAccess.Read, FileShare.None, 1, FileOptions.DeleteOnClose).Dispose();
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     /// <summary>Removes the answer to <paramref name="id"/>, kept for later and given to its caller after all.</summary>
     internal static void Forget(string id)
     {
@@ -337,8 +347,7 @@ public sealed class Engine
     /// read): withdrawn when nothing ran yet, otherwise ended by its dispatcher.</summary>
     internal static void RequestStop(string id)
     {
-        try { new FileStream(Path.Combine(InboxDir, $"{id}.json"), FileMode.Open, FileAccess.Read, FileShare.None, 1, FileOptions.DeleteOnClose).Dispose(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { File.WriteAllBytes(Path.Combine(InboxDir, id + CancelExtension), []); }
+        if (!Withdraw(InboxDir, id)) File.WriteAllBytes(Path.Combine(InboxDir, id + CancelExtension), []);
     }
 
     /// <summary>Where request <paramref name="id"/> is, with its result once answered. Reads the spool only, as the

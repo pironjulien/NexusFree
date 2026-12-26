@@ -8,6 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - Exit codes 3010 and 1641 (usually: succeeded, restart needed) are journaled `~` (`redémarrage nécessaire`) instead of a
   failure, for `free` and `free_result`.
+- An antivirus or indexing service that opens a request or an answer for a moment no longer loses it: a request stayed
+  unanswered until a later call ran it, and the output of a command that had run was gone.
+- A request left in the inbox for more than 24 hours (the PC went off, the task did not start) is refused instead of
+  being run by the next call, whenever that came.
+- `free` no longer says that nothing ran when its own task start failed, or its stop came, while another call's
+  dispatcher had already taken the command.
+- An update no longer rewrites `config.json` when the account is unchanged, and otherwise replaces it whole: a command
+  sent at that moment could stay unanswered, or the update fail.
+- Updating from a user folder whose name has a typographic apostrophe (`O’Brien`) works.
+- A long output whose lines hold NUL characters comes back at once, instead of seconds later for each megabyte.
+- A request that fails on a disk error (`tasks/cancel` with a full disk) gets an error instead of no answer.
 
 ## [1.7.7] - 2026-12-22
 

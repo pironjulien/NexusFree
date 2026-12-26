@@ -79,14 +79,27 @@ internal static class SystemSetup
         Directory.CreateDirectory(layout.InstallDir);
         if (!string.Equals(Path.GetFullPath(engine), Path.GetFullPath(installed), StringComparison.OrdinalIgnoreCase))
             Replace(engine, installed);
-        File.WriteAllText(Path.Combine(layout.InstallDir, "config.json"),
-            new JsonObject { ["userSid"] = user.Value }.ToJsonString(Engine.ReadableJson), new UTF8Encoding(false));
+        WriteConfig(Path.Combine(layout.InstallDir, "config.json"), user);
 
         // The task runs the engine itself: no shell between Task Scheduler and the dispatcher.
         SystemTask.Register(layout.TaskName, TaskXml(installed), TaskSddl(user));
 
         // The PowerShell dispatcher of 1.2.5 and earlier, replaced by the engine.
         TryDelete(Path.Combine(layout.InstallDir, "Dispatch-NexusFree.ps1"));
+    }
+
+    /// <summary>Authorizes <paramref name="user"/> in <paramref name="config"/>: left alone when it already does (an update,
+    /// while dispatchers start and read it), otherwise replaced whole, once on the disk.</summary>
+    internal static void WriteConfig(string config, SecurityIdentifier user)
+    {
+        if (Dispatcher.ReadAuthorizedSid(config) == user.Value) return;
+        string temporary = config + ".tmp";
+        using (var file = new FileStream(temporary, FileMode.Create, FileAccess.Write))
+        {
+            file.Write(new UTF8Encoding(false).GetBytes(new JsonObject { ["userSid"] = user.Value }.ToJsonString(Engine.ReadableJson)));
+            file.Flush(flushToDisk: true);
+        }
+        Dispatcher.WhenFree(TimeSpan.FromSeconds(10), () => File.Move(temporary, config, overwrite: true));
     }
 
     /// <summary>True for SYSTEM and for an elevated administrator's token.</summary>

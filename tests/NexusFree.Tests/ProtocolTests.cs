@@ -124,6 +124,21 @@ public class ProtocolTests
         Assert.All(answers, a => Assert.Equal(-32602, a["error"]!["code"]!.GetValue<int>()));
     }
 
+    /// <summary>A failure of the disk (a stop request that cannot be written) left the AI app without an answer too.</summary>
+    [Fact]
+    public async Task A_Request_That_Fails_Is_Answered_With_An_Error()
+    {
+        var text = new StringWriter();
+        var output = TextWriter.Synchronized(text);
+        string Written() { lock (output) return text.ToString(); }
+        await McpServer.RunAsync(new StringReader("""{"jsonrpc":"2.0","id":13,"method":"tasks/cancel"}"""), output, (_, _) => throw new IOException("disk full"), TestContext.Current.CancellationToken);
+        for (int i = 0; i < 40 && Written().Length == 0; i++) await Task.Delay(50, TestContext.Current.CancellationToken);
+        var answer = JsonNode.Parse(Written())!;
+        Assert.Equal(13, answer["id"]!.GetValue<int>());
+        Assert.Equal(-32603, answer["error"]!["code"]!.GetValue<int>());
+        Assert.Contains("disk full", answer["error"]!["message"]!.ToString(), StringComparison.Ordinal);
+    }
+
     /// <summary>free_status(request_id=...) showed every request's lines as if they were that one's.</summary>
     [Theory]
     [InlineData("free_status")]

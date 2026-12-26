@@ -81,6 +81,10 @@ public sealed class McpServer
                     {
                         response = StatelessMcp.Error(request["id"], -32602, Strings.InvalidRequest);
                     }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        response = StatelessMcp.Error(request["id"], -32603, Strings.RequestFailed(ex.Message));
+                    }
                     if (response != null && !cancellation.IsCancellationRequested)
                     {
                         string json = response.ToJsonString(new JsonSerializerOptions { WriteIndented = false });

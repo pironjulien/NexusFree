@@ -492,6 +492,41 @@ public sealed class StopAndResultTests : IDisposable
         finally { CultureInfo.CurrentUICulture = previous; }
     }
 
+    /// <summary>Another call's dispatcher takes any request of the inbox. When it had this one while its own task start
+    /// failed, the answer was "could not start the task" about a command that was running.</summary>
+    [Fact]
+    public async Task A_Request_Another_Dispatcher_Took_Is_Never_Said_Not_To_Have_Run()
+    {
+        string id = Engine.NewRequestId();
+        string inFile = Path.Combine(Inbox, id + ".json");
+        Task<int>? dispatcher = null;
+        void Start()
+        {
+            string owner = Dispatcher.OwnerOf(inFile);
+            dispatcher = Task.Run(() => new Dispatcher(_spool, [owner], Dispatcher.FindPowerShell()).RunAsync(), Token);
+            Assert.True(SpinWait.SpinUntil(() => !File.Exists(inFile), TimeSpan.FromSeconds(10)));
+            throw new InvalidOperationException("the task did not start");
+        }
+        var result = await Engine.ExecuteAsync(Inbox, Outbox, Start, "'it ran'", id, TimeSpan.FromSeconds(30), asUser: false, keep: false, Token, CancellationToken.None);
+        await dispatcher!;
+        Assert.False(result.NotStarted);
+        Assert.Equal((true, "it ran"), (result.Success, result.Output.Trim()));
+    }
+
+    [Fact]
+    public async Task A_Task_That_Does_Not_Start_Leaves_No_Request_Behind()
+    {
+        var result = await Engine.ExecuteAsync(Inbox, Outbox, () => throw new InvalidOperationException("no"), "'x'", Engine.NewRequestId(), TimeSpan.FromSeconds(30), asUser: false, keep: false, Token, Token);
+        Assert.True(result.NotStarted);
+        Assert.Empty(Directory.GetFiles(Inbox));
+
+        using var stop = new CancellationTokenSource();
+        await stop.CancelAsync();
+        result = await Engine.ExecuteAsync(Inbox, Outbox, () => Assert.Fail("Started."), "'x'", Engine.NewRequestId(), TimeSpan.FromSeconds(30), asUser: false, keep: false, Token, stop.Token);
+        Assert.Equal((true, Strings.StoppedBeforeStart), (result.Stopped, result.Error));
+        Assert.Empty(Directory.GetFiles(Inbox));
+    }
+
     public void Dispose() => TestEnvironment.DeleteOwnTemporary(_spool);
 
     /// <summary>The server's input, fed line by line by the test and left open in between, as an AI app's pipe is.</summary>

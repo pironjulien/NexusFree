@@ -339,7 +339,7 @@ internal sealed partial class Dispatcher
         try
         {
             // Out of the inbox first: the authorized account can no longer change or replace it.
-            File.Move(request, staged, overwrite: true);
+            WhenFree(TimeSpan.FromSeconds(3), () => File.Move(request, staged, overwrite: true));
         }
         catch (FileNotFoundException) { return; } // answered by another instance, or withdrawn by its caller
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -358,6 +358,10 @@ internal sealed partial class Dispatcher
         {
             string owner = OwnerOf(staged);
             if (!_owners.Contains(owner)) throw new DispatchException(Strings.RequestRefused(owner), $"its file belongs to {owner}, not to the authorized account");
+
+            // Its caller is long gone (the PC went off, the task did not start): run now, it would surprise whoever sent it.
+            DateTime left = File.GetLastWriteTimeUtc(staged);
+            if (DateTime.UtcNow - left > Engine.AnswerLifetime) throw new DispatchException(Strings.RequestTooOld, $"left in the inbox since {left.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}");
 
             string command;
             bool asUser;
@@ -575,13 +579,13 @@ internal sealed partial class Dispatcher
     {
         var utf8 = new UTF8Encoding(false, true);
         var text = new StringBuilder(bytes.Length);
-        int start = 0;
+        int start = 0, wideBreak = -1;
         while (start < bytes.Length)
         {
             int end = Array.IndexOf(bytes, (byte)'\n', start);
             if (end < 0) end = bytes.Length - 1;
             int count = end - start + 1;
-            if (bytes.AsSpan(start, count).Contains((byte)0) && ReadUtf16Line(bytes.AsSpan(start), out int used) is { } wide)
+            if (bytes.AsSpan(start, count).Contains((byte)0) && WideBreakAhead() && ReadUtf16Line(bytes.AsSpan(start), out int used) is { } wide)
             {
                 text.Append(wide);
                 start += used;
@@ -599,6 +603,19 @@ internal sealed partial class Dispatcher
                 text.Append(asAnsi is not null && TextScore(asAnsi) > TextScore(asOem) ? asAnsi : asOem);
             }
             start = end + 1;
+
+            // A line that ends with a narrow break is UTF-16 only if that byte belongs to a character, the wide break coming
+            // later. Without this look, made once for all the lines before that break, each would be read 64 KB far.
+            bool WideBreakAhead()
+            {
+                if (end + 1 >= bytes.Length || bytes[end + 1] == 0) return true;
+                if (wideBreak < start)
+                {
+                    int next = bytes.AsSpan(start).IndexOf("\n\0"u8);
+                    wideBreak = next < 0 ? int.MaxValue : start + next;
+                }
+                return wideBreak - start < Utf16LineLimit;
+            }
         }
         return text.ToString().TrimStart('﻿');
     }
@@ -626,6 +643,8 @@ internal sealed partial class Dispatcher
         return text.Append(page.GetString(line[from..])).ToString();
     }
 
+    private const int Utf16LineLimit = 65536;
+
     /// <summary>The line of UTF-16 at the start of <paramref name="bytes"/>, line break included, or null when it is not
     /// one. In Latin letters most characters have a NUL as their high byte; in any language, the line ends with a wide line
     /// break and holds no control character.</summary>
@@ -633,7 +652,7 @@ internal sealed partial class Dispatcher
     {
         int pairs = 0, high = 0;
         bool ended = false;
-        for (used = 0; used + 1 < bytes.Length && used < 65536; used += 2)
+        for (used = 0; used + 1 < bytes.Length && used < Utf16LineLimit; used += 2)
         {
             pairs++;
             if (bytes[used + 1] == 0) high++;
@@ -737,8 +756,9 @@ internal sealed partial class Dispatcher
         string temporary = final + ".tmp";
         try
         {
-            File.WriteAllText(temporary, answer.ToJsonString(Engine.ReadableJson), Utf8NoBom);
-            File.Move(temporary, final);
+            string text = answer.ToJsonString(Engine.ReadableJson);
+            WhenFree(TimeSpan.FromSeconds(10), () => File.WriteAllText(temporary, text, Utf8NoBom));
+            WhenFree(TimeSpan.FromSeconds(10), () => File.Move(temporary, final));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -787,6 +807,26 @@ internal sealed partial class Dispatcher
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or DirectoryNotFoundException) { return; } // the answer matters more than its log line
             catch (IOException) { Thread.Sleep(25); } // another dispatcher is writing
+        }
+    }
+
+    /// <summary>Does <paramref name="act"/> on a file, again for at most <paramref name="limit"/> while someone else holds
+    /// it: antivirus and indexing services open a new file for a moment, and it can then be neither renamed nor written.</summary>
+    internal static void WhenFree(TimeSpan limit, Action act)
+    {
+        const int SharingViolation = unchecked((int)0x80070020), LockViolation = unchecked((int)0x80070021);
+        var clock = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                act();
+                return;
+            }
+            catch (Exception ex) when (clock.Elapsed < limit && ex is (UnauthorizedAccessException or IOException { HResult: SharingViolation or LockViolation }))
+            {
+                Thread.Sleep(25);
+            }
         }
     }
 

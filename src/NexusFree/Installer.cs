@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Security.Principal;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace NexusFree;
 
@@ -14,7 +15,7 @@ namespace NexusFree;
 /// catalog. The SYSTEM side needs one elevation: through NexusFree itself when it is already installed for this account
 /// (an update), otherwise one UAC prompt.
 /// </summary>
-internal static class Installer
+internal static partial class Installer
 {
     /// <summary>How long the SYSTEM setup may take through an installed NexusFree.</summary>
     private static readonly TimeSpan SetupTimeout = TimeSpan.FromMinutes(5);
@@ -116,7 +117,11 @@ internal static class Installer
     /// <summary>The PowerShell command the installed dispatcher runs: the engine's setup, its exit code passed on.
     /// Single quotes only (1.0's dispatcher lost double quotes on the way to its PowerShell).</summary>
     internal static string SetupCommand(string engine, string sid) =>
-        $"& '{engine.Replace("'", "''", StringComparison.Ordinal)}' --setup-system --user-sid {new SecurityIdentifier(sid).Value}; exit $LASTEXITCODE";
+        $"& '{Quotes().Replace(engine, "$0$0")}' --setup-system --user-sid {new SecurityIdentifier(sid).Value}; exit $LASTEXITCODE";
+
+    // PowerShell ends a quoted text at any of these, the typographic ones of a folder's name ("O’Brien") included.
+    [GeneratedRegex(@"['\u2018-\u201B]")]
+    private static partial Regex Quotes();
 
     private static async Task<int> RunSetupProcessAsync(string engine, string sid, bool elevate)
     {
