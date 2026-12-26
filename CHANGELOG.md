@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.8] - 2026-12-26
+
 ### Fixed
 - Exit codes 3010 and 1641 (usually: succeeded, restart needed) are journaled `~` (`redémarrage nécessaire`) instead of a
   failure, for `free` and `free_result`.
@@ -490,7 +492,8 @@ runs the command as `SYSTEM`.
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.7...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.8...HEAD
+[1.7.8]: https://github.com/pironjulien/NexusFree/compare/v1.7.7...v1.7.8
 [1.7.7]: https://github.com/pironjulien/NexusFree/compare/v1.7.6...v1.7.7
 [1.7.6]: https://github.com/pironjulien/NexusFree/compare/v1.7.5...v1.7.6
 [1.7.5]: https://github.com/pironjulien/NexusFree/compare/v1.7.4...v1.7.5
