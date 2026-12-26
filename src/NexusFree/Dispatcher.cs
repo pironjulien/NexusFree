@@ -298,6 +298,14 @@ internal sealed partial class Dispatcher
 
     internal const string ClaimExtension = ".claim";
 
+    /// <summary>How long a request that someone else holds open is tried to be taken.</summary>
+    internal static readonly TimeSpan TakeLimit = TimeSpan.FromSeconds(3);
+
+    /// <summary>How long an answer may take to be written and renamed, both together: its caller, who has asked for a stop
+    /// (<see cref="Engine.StopGrace"/>) or read in the log that the command ended (<see cref="Installer.LostAfter"/>), must
+    /// still be waiting for it.</summary>
+    internal static readonly TimeSpan AnswerLimit = TimeSpan.FromSeconds(8);
+
     /// <summary>The exclusive right to a request: <c>staging\&lt;id&gt;.claim</c>, open by one dispatcher alone from before
     /// it takes the request until after its answer, and gone with it. Moving the request is no such right: two
     /// dispatchers moving the same file at once can both succeed, and both ran the command. Null when another holds it.</summary>
@@ -339,7 +347,7 @@ internal sealed partial class Dispatcher
         try
         {
             // Out of the inbox first: the authorized account can no longer change or replace it.
-            WhenFree(TimeSpan.FromSeconds(3), () => File.Move(request, staged, overwrite: true));
+            WhenFree(TakeLimit, () => File.Move(request, staged, overwrite: true));
         }
         catch (FileNotFoundException) { return; } // answered by another instance, or withdrawn by its caller
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -579,13 +587,14 @@ internal sealed partial class Dispatcher
     {
         var utf8 = new UTF8Encoding(false, true);
         var text = new StringBuilder(bytes.Length);
-        int start = 0, wideBreak = -1;
+        int start = 0;
+        int[] wideBreaks = [-1, -1]; // the next wide break at an even and at an odd place
         while (start < bytes.Length)
         {
             int end = Array.IndexOf(bytes, (byte)'\n', start);
             if (end < 0) end = bytes.Length - 1;
             int count = end - start + 1;
-            if (bytes.AsSpan(start, count).Contains((byte)0) && WideBreakAhead() && ReadUtf16Line(bytes.AsSpan(start), out int used) is { } wide)
+            if (bytes.AsSpan(start, count).Contains((byte)0) && MayBeWide() && ReadUtf16Line(bytes.AsSpan(start), out int used) is { } wide)
             {
                 text.Append(wide);
                 start += used;
@@ -604,17 +613,25 @@ internal sealed partial class Dispatcher
             }
             start = end + 1;
 
-            // A line that ends with a narrow break is UTF-16 only if that byte belongs to a character, the wide break coming
-            // later. Without this look, made once for all the lines before that break, each would be read 64 KB far.
-            bool WideBreakAhead()
+            // The first line break byte is not always a UTF-16 line's end: it can belong to a character (U+010A), the wide
+            // break coming later, or never on the last line. Without this look, made once for all the lines before a break,
+            // each line with a NUL would be read 64 KB far.
+            bool MayBeWide()
             {
-                if (end + 1 >= bytes.Length || bytes[end + 1] == 0) return true;
+                if (bytes.Length - start <= Utf16LineLimit) return true;
+                ref int wideBreak = ref wideBreaks[start & 1];
                 if (wideBreak < start)
                 {
-                    int next = bytes.AsSpan(start).IndexOf("\n\0"u8);
-                    wideBreak = next < 0 ? int.MaxValue : start + next;
+                    int at = start;
+                    while (true)
+                    {
+                        int next = bytes.AsSpan(at).IndexOf("\n\0"u8);
+                        wideBreak = next < 0 ? int.MaxValue : at + next;
+                        if (next < 0 || ((wideBreak - start) & 1) == 0) break;
+                        at = wideBreak + 1;
+                    }
                 }
-                return wideBreak - start < Utf16LineLimit;
+                return wideBreak == end || wideBreak - start < Utf16LineLimit;
             }
         }
         return text.ToString().TrimStart('﻿');
@@ -757,8 +774,9 @@ internal sealed partial class Dispatcher
         try
         {
             string text = answer.ToJsonString(Engine.ReadableJson);
-            WhenFree(TimeSpan.FromSeconds(10), () => File.WriteAllText(temporary, text, Utf8NoBom));
-            WhenFree(TimeSpan.FromSeconds(10), () => File.Move(temporary, final));
+            var clock = Stopwatch.StartNew();
+            WhenFree(AnswerLimit, () => File.WriteAllText(temporary, text, Utf8NoBom));
+            WhenFree(AnswerLimit - clock.Elapsed, () => File.Move(temporary, final));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

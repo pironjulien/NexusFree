@@ -436,6 +436,57 @@ public sealed class DispatcherTests : IDisposable
         Assert.Equal(text, read);
     }
 
+    /// <summary>The same when the wide line break found belongs to no line: a NUL that starts a line, at an odd place.</summary>
+    [Fact]
+    public void Many_Lines_Starting_With_A_Nul_Are_Read_At_Once()
+    {
+        string text = string.Concat(Enumerable.Repeat("\0name value of it\n", 60_000));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        string read = Dispatcher.DecodeOutput(Encoding.UTF8.GetBytes(text), Dispatcher.OemEncoding(), Dispatcher.AnsiEncoding());
+        Assert.InRange(clock.Elapsed.TotalSeconds, 0, 2);
+        Assert.Equal(text, read);
+    }
+
+    /// <summary>U+010A, U+020A and U+040A hold the byte of a line break: on a last line without its own break, or one longer than
+    /// the part looked at, the text must still be read as UTF-16.</summary>
+    [Theory]
+    [InlineData("Name \u010Abc is here")]
+    [InlineData("Name \u020Abc is here")]
+    [InlineData("first line\r\nName \u040Abc is here")]
+    [InlineData("Name \u010Abc is here\r\nlast line\r\n")]
+    public void A_Utf16_Character_Holding_A_Line_Break_Byte_Is_Read(string text) =>
+        Assert.Equal(text, Dispatcher.DecodeOutput(Encoding.Unicode.GetBytes(text), Dispatcher.OemEncoding(), Dispatcher.AnsiEncoding()));
+
+    [Fact]
+    public void A_Utf16_Line_Longer_Than_The_Limit_Is_Read()
+    {
+        string text = new string('x', 100_000) + "\r\nend\r\n";
+        Assert.Equal(text, Dispatcher.DecodeOutput(Encoding.Unicode.GetBytes(text), Dispatcher.OemEncoding(), Dispatcher.AnsiEncoding()));
+    }
+
+    /// <summary>Writing the answer then renaming it could each take ten seconds: whoever waits for it gives up after fifteen.</summary>
+    [Fact]
+    public async Task An_Answer_Held_Twice_Is_Given_Up_While_Its_Caller_Still_Waits()
+    {
+        Assert.True(Dispatcher.AnswerLimit < Installer.LostAfter);
+        Assert.True(Dispatcher.AnswerLimit + Dispatcher.OutputGrace + Dispatcher.StopPoll < Engine.StopGrace);
+
+        string temporary = Path.Combine(Folder("outbox"), "req-twice.json.tmp");
+        using var keepsItsName = new FileStream(temporary, FileMode.OpenOrCreate, FileAccess.Read, FileShare.ReadWrite);
+        var keepsItsText = new FileStream(temporary, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Task released = Task.Run(async () =>
+        {
+            await Task.Delay(5000);
+            await keepsItsText.DisposeAsync();
+        }, TestContext.Current.CancellationToken);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        For().WriteAnswer("req-twice", true, 0, "", "", DateTimeOffset.Now, DateTimeOffset.Now);
+        TimeSpan took = clock.Elapsed;
+        await released;
+        Assert.InRange(took, TimeSpan.FromSeconds(7), TimeSpan.FromSeconds(12));
+        Assert.Contains("Could not write the answer to req-twice", File.ReadAllText(Path.Combine(Folder("logs"), "elevation.log")), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Utf16_Output_Is_Read_Directly_And_Once_Captured()
     {

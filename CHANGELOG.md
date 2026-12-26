@@ -13,11 +13,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A request left in the inbox for more than 24 hours (the PC went off, the task did not start) is refused instead of
   being run by the next call, whenever that came.
 - `free` no longer says that nothing ran when its own task start failed, or its stop came, while another call's
-  dispatcher had already taken the command.
+  dispatcher had already taken the command, or was taking it. "Nothing ran" is said only once the request is out of the
+  inbox; a request that another program keeps open is stopped instead, and its outcome is told as unknown.
 - An update no longer rewrites `config.json` when the account is unchanged, and otherwise replaces it whole: a command
   sent at that moment could stay unanswered, or the update fail.
 - Updating from a user folder whose name has a typographic apostrophe (`O’Brien`) works.
-- A long output whose lines hold NUL characters comes back at once, instead of seconds later for each megabyte.
+- A long output of short lines that hold NUL characters no longer takes seconds more for each megabyte, in most cases.
 - A request that fails on a disk error (`tasks/cancel` with a full disk) gets an error instead of no answer.
 
 ## [1.7.7] - 2026-12-22

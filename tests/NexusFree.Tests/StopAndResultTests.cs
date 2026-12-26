@@ -527,6 +527,115 @@ public sealed class StopAndResultTests : IDisposable
         Assert.Empty(Directory.GetFiles(Inbox));
     }
 
+    private const FileShare Scanner = FileShare.ReadWrite | FileShare.Delete;
+
+    private string Ran => Path.Combine(_spool, "ran.txt");
+    private string LeavesATrace => $"Add-Content -LiteralPath '{Ran}' -Value x";
+
+    private Task<CommandResult> Execute(Action start, CancellationToken stop, TimeSpan? stopGrace = null) =>
+        Engine.ExecuteAsync(Inbox, Outbox, start, LeavesATrace, Engine.NewRequestId(), TimeSpan.FromSeconds(30), asUser: false, keep: false, Token, stop, stopGrace);
+
+    /// <summary>The request a call has just left in the inbox, opened by someone else.</summary>
+    private FileStream HoldTheRequest(FileShare share) =>
+        new(Assert.Single(Directory.GetFiles(Inbox, "*.json")), FileMode.Open, FileAccess.Read, share);
+
+    /// <summary>What a later call's dispatcher does with what is left in the inbox.</summary>
+    private async Task RunALaterDispatcherAsync()
+    {
+        string probe = Path.Combine(_spool, "owner.txt");
+        File.WriteAllText(probe, "");
+        Assert.Equal(0, await DispatcherFor(probe).RunAsync());
+    }
+
+    /// <summary>While a scanner held the request, "could not start the task" was answered with the command left in the inbox:
+    /// the next call ran it under SYSTEM.</summary>
+    [Fact]
+    public async Task A_Command_Said_Not_To_Have_Run_Never_Runs_Later()
+    {
+        Task released = Task.CompletedTask;
+        var result = await Execute(() =>
+        {
+            FileStream scanner = HoldTheRequest(Scanner);
+            released = Task.Run(async () => { await Task.Delay(1000); await scanner.DisposeAsync(); }, Token);
+            throw new InvalidOperationException("the task did not start");
+        }, CancellationToken.None);
+        await released;
+        Assert.True(result.NotStarted);
+        Assert.Empty(Directory.GetFiles(Inbox));
+        await RunALaterDispatcherAsync();
+        Assert.False(File.Exists(Ran));
+    }
+
+    /// <summary>Held for longer than the request is tried to be taken back: nothing is claimed, and a stop request keeps the
+    /// command from running.</summary>
+    [Fact]
+    public async Task A_Request_That_Cannot_Be_Taken_Back_Is_Stopped_And_Not_Said_Not_To_Have_Run()
+    {
+        FileStream? scanner = null;
+        try
+        {
+            var result = await Execute(() =>
+            {
+                scanner = HoldTheRequest(Scanner);
+                throw new InvalidOperationException("the task did not start");
+            }, CancellationToken.None, TimeSpan.FromSeconds(1));
+            Assert.False(result.NotStarted);
+            Assert.False(result.Success);
+            Assert.False(result.Stopped);
+            Assert.Contains("the task did not start", result.Error, StringComparison.Ordinal);
+            Assert.Contains(Strings.StopUnconfirmed(result.Id, 1), result.Error, StringComparison.Ordinal);
+            Assert.True(File.Exists(Path.Combine(Inbox, result.Id + Engine.CancelExtension)));
+            await RunALaterDispatcherAsync(); // this hold lets the request be moved
+            Assert.False(File.Exists(Ran));
+            Assert.True(Engine.ReadResult(Inbox, Outbox, result.Id).Result!.Stopped);
+        }
+        finally { scanner?.Dispose(); }
+    }
+
+    /// <summary>The start fails while another call's dispatcher is taking the request, still visible in the inbox: either one
+    /// gets it, and the answer says which.</summary>
+    [Fact]
+    public async Task A_Start_Failing_While_A_Dispatcher_Takes_The_Request_Tells_What_Happened()
+    {
+        for (int i = 0; i < 6; i++)
+        {
+            File.Delete(Ran);
+            Task<int>? dispatcher = null;
+            Task released = Task.CompletedTask;
+            var result = await Execute(() =>
+            {
+                FileStream scanner = HoldTheRequest(FileShare.ReadWrite); // it cannot be moved: the dispatcher waits
+                Dispatcher other = DispatcherFor(scanner.Name);
+                dispatcher = Task.Run(() => other.RunAsync(), Token);
+                released = Task.Run(async () => { await Task.Delay(300); await scanner.DisposeAsync(); }, Token);
+                if (i % 2 == 0) SpinWait.SpinUntil(() => Directory.GetFiles(Path.Combine(_spool, "staging")).Length > 0, TimeSpan.FromSeconds(2));
+                throw new InvalidOperationException("the task did not start");
+            }, CancellationToken.None);
+            await released;
+            await dispatcher!;
+            Assert.Equal(File.Exists(Ran), !result.NotStarted);
+            Assert.Equal(File.Exists(Ran), result.Success);
+            Assert.Empty(Directory.GetFiles(Inbox));
+        }
+    }
+
+    /// <summary>A stop that came before the task start waited for a dispatcher nobody had started, then said that the command
+    /// might be running.</summary>
+    [Fact]
+    public async Task A_Stop_Before_The_Start_Takes_Back_A_Request_Held_For_A_Moment()
+    {
+        string id = Engine.NewRequestId();
+        string request = Request(id, LeavesATrace);
+        var scanner = new FileStream(request, FileMode.Open, FileAccess.Read, Scanner);
+        Task released = Task.Run(async () => { await Task.Delay(700); await scanner.DisposeAsync(); }, Token);
+        CommandResult result = await Engine.StopAsync(Inbox, Path.Combine(Outbox, id + ".json"), id, TimeSpan.FromSeconds(5));
+        await released;
+        Assert.Equal((true, Strings.StoppedBeforeStart), (result.Stopped, result.Error));
+        Assert.Empty(Directory.GetFiles(Inbox)); // neither the request nor a stop request
+        await RunALaterDispatcherAsync();
+        Assert.False(File.Exists(Ran));
+    }
+
     public void Dispose() => TestEnvironment.DeleteOwnTemporary(_spool);
 
     /// <summary>The server's input, fed line by line by the test and left open in between, as an AI app's pipe is.</summary>
