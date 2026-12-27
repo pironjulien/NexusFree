@@ -17,7 +17,7 @@ and Antigravity, after a single elevation at install time.
 [![MCP](https://img.shields.io/badge/MCP-stdio-6E56CF?style=flat-square)](#-tools)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-[🌐 Website](https://julienpiron.fr/nexusfree/) · [📦 Get it with NexusSystem](https://github.com/pironjulien/NexusSystem) · [📝 Changelog](CHANGELOG.md)
+[🌐 Website](https://julienpiron.fr/nexusfree/) · [📦 Get it with NexusSystem](https://github.com/pironjulien/NexusSystem) · [▶️ Watch the video](https://media.julienpiron.fr/videos/nexusfree.h264.mp4) · [📝 Changelog](CHANGELOG.md)
 
 </div>
 
@@ -30,6 +30,11 @@ after a single elevation at install time.
 > each time: any program running under it, not only your AI agents, can use it. Install it only on a PC you own, for
 > an account you already use as an administrator, and treat the agents' commands as you would your own. Other Windows
 > accounts on the PC get no access. See [SECURITY.md](SECURITY.md).
+
+<div align="center">
+<a href="https://media.julienpiron.fr/videos/nexusfree.h264.mp4"><img src="https://julienpiron.fr/nexusfree/assets/nexusfree-video-poster.webp" width="820" alt="▶ Watch the NexusFree video (subtitled)"></a>
+<br><sub>▶ Click to watch the video · <a href="https://julienpiron.fr/nexusfree/">more on julienpiron.fr</a></sub>
+</div>
 
 ## ✨ Why NexusFree
 
