@@ -200,10 +200,31 @@ public sealed class Engine
     }
 
     /// <summary>Runs <paramref name="command"/> under SYSTEM and waits for its answer. Cancelling <paramref name="stop"/>
-    /// stops the command and the processes it started; a wait that times out leaves it running. With <paramref name="asUser"/>
-    /// it runs elevated as the signed-in authorized account instead of SYSTEM.</summary>
+    /// stops the command and the processes it started; a wait that times out leaves it running, or takes back a request that
+    /// nothing took. With <paramref name="asUser"/> it runs elevated as the signed-in authorized account instead of SYSTEM.</summary>
     public static Task<CommandResult> ExecuteAsync(string command, int timeoutSeconds = 600, bool asUser = false, CancellationToken stop = default) =>
-        ExecuteAsync(command, NewRequestId(), TimeSpan.FromSeconds(timeoutSeconds), asUser, keep: false, CancellationToken.None, stop);
+        ExecuteOrTakeBackAsync(InboxDir, OutboxDir, () => SystemTask.Run(TaskName), command, NewRequestId(), TimeSpan.FromSeconds(timeoutSeconds), StartLimit, asUser, stop);
+
+    /// <summary>How long the SYSTEM task has to take a request, even when its caller waits less: a short wait is a way to
+    /// start a command and read its result later.</summary>
+    internal static readonly TimeSpan StartLimit = TimeSpan.FromSeconds(30);
+
+    /// <summary>Runs <paramref name="command"/> and waits <paramref name="timeout"/> for its answer. A request that nothing took
+    /// by then, nor within <paramref name="startLimit"/>, is taken back as in <see cref="FollowAsync"/>.</summary>
+    internal static async Task<CommandResult> ExecuteOrTakeBackAsync(string inboxDir, string outboxDir, Action startTask, string command, string id, TimeSpan timeout, TimeSpan startLimit, bool asUser, CancellationToken stop)
+    {
+        long from = Environment.TickCount64;
+        CommandResult result = await ExecuteAsync(inboxDir, outboxDir, startTask, command, id, timeout, asUser, keep: false, CancellationToken.None, stop);
+        if (!result.WaitTimedOut) return result;
+        while (ReadResult(inboxDir, outboxDir, id).State == RequestState.Queued)
+        {
+            if (Environment.TickCount64 - from >= startLimit.TotalMilliseconds)
+                return await WithdrawAsync(inboxDir, id, WithdrawLimit) == Withdrawal.Done ? new CommandResult { Id = id, ExitCode = 1, NotStarted = true, Error = Strings.NeverTaken(id) } : result;
+            CommandResult late = await WaitOrStopAsync(inboxDir, outboxDir, id, TimeSpan.FromMilliseconds(250), StopGrace, CancellationToken.None, stop);
+            if (!late.WaitTimedOut) return late;
+        }
+        return result;
+    }
 
     /// <summary>Runs <paramref name="command"/> and waits for its end however long it takes (<see cref="Dispatcher.CommandLimit"/>
     /// at most): for a background task, whose caller is not held by the wait. The answer stays in the outbox, for

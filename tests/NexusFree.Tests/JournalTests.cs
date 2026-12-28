@@ -41,6 +41,12 @@ public class JournalTests
     [InlineData("& 'C:\\Windows\\System32\\cmd.exe' /c dir", "cmd.exe")]
     [InlineData("\"C:\\Program Files\\app.exe\" --arg", "app.exe")]
     [InlineData("Restart-Service wuauserv", "powershell.exe")]
+    [InlineData("whoami.exe;hostname.exe", "whoami.exe")]
+    [InlineData("whoami.exe\nhostname.exe", "whoami.exe")]
+    [InlineData("whoami|more.exe", "whoami.exe")]
+    [InlineData("&'C:\\Tools\\app.exe' /s", "app.exe")]
+    [InlineData("$p='secret';app.exe", "powershell.exe")]
+    [InlineData("$p=secret.exe", "powershell.exe")]
     [InlineData("", null)]
     [InlineData(null, null)]
     public void ExtractApp_ReturnsProperBinary(string? cmd, string? expected)

@@ -286,6 +286,18 @@ public sealed class DispatcherTests : IDisposable
         Assert.Contains("été ✓", output, StringComparison.Ordinal); // PowerShell's own output stays UTF-8
     }
 
+    /// <summary>Past 166 million characters, no answer could be written: the command was said to be interrupted.</summary>
+    [Fact]
+    public async Task Output_Past_The_Limit_Is_Counted_And_The_Command_Ends_By_Itself()
+    {
+        var dispatcher = new Dispatcher(_spool, [], Dispatcher.FindPowerShell(), outputLimit: 1000);
+        var (exitCode, output, _, errorAt) = await dispatcher.RunCommandAsync("[Console]::Out.Write('a' * 300000); [Console]::Error.Write('short'); exit 7");
+
+        Assert.Equal(7, exitCode);
+        Assert.Equal(new string('a', 1000) + "\n" + Strings.OutputCut(299000), output[..errorAt].TrimEnd('\n'));
+        Assert.Equal("short", output[errorAt..]);
+    }
+
     /// <summary>Errors and warnings come back as text: sent with -EncodedCommand, PowerShell wrote them to standard
     /// error as a "#&lt; CLIXML &lt;Objs…&gt;" block.</summary>
     [Fact]

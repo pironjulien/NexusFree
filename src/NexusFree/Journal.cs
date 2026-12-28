@@ -67,7 +67,7 @@ public static partial class Journal
     {
         if (string.IsNullOrWhiteSpace(command)) return null;
         var trimmed = command.Trim();
-        if (trimmed.StartsWith("& ", StringComparison.Ordinal)) trimmed = trimmed[2..].TrimStart();
+        if (trimmed.StartsWith('&')) trimmed = trimmed[1..].TrimStart();
 
         string firstToken;
         if (trimmed.StartsWith('"'))
@@ -82,12 +82,13 @@ public static partial class Journal
         }
         else
         {
-            int spaceIdx = trimmed.IndexOfAny([' ', '\t']);
-            firstToken = spaceIdx > 0 ? trimmed[..spaceIdx] : trimmed;
+            int end = trimmed.IndexOfAny([' ', '\t', '\r', '\n', ';', '|', '&']);
+            firstToken = end >= 0 ? trimmed[..end] : trimmed;
         }
 
         firstToken = Path.GetFileName(firstToken).Trim().ToLowerInvariant();
-        if (string.IsNullOrEmpty(firstToken)) return "powershell.exe";
+        // Only a program's plain name: anything else ("$p='...'") is the command's text, which the journal never holds.
+        if (firstToken.Length == 0 || !firstToken.All(c => char.IsLetterOrDigit(c) || c is '.' or '-' or '_' or '+' or ' ')) return "powershell.exe";
 
         if (firstToken.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {

@@ -530,6 +530,40 @@ public sealed class StopAndResultTests : IDisposable
         Assert.Empty(Directory.GetFiles(Inbox));
     }
 
+    /// <summary>A direct call whose wait ran out left its request in the inbox: it could run later, a second time if its
+    /// caller had sent it again.</summary>
+    [Fact]
+    public async Task A_Direct_Call_Nothing_Took_Is_Taken_Back()
+    {
+        string id = Engine.NewRequestId();
+        var result = await Engine.ExecuteOrTakeBackAsync(Inbox, Outbox, () => { }, "'x'", id, TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(600), asUser: false, Token);
+        Assert.Equal((true, false, Strings.NeverTaken(id)), (result.NotStarted, result.WaitTimedOut, result.Error));
+        Assert.Empty(Directory.GetFiles(Inbox));
+    }
+
+    /// <summary>A wait shorter than the SYSTEM task's start leaves the command to run, and its result to be read.</summary>
+    [Fact]
+    public async Task A_Short_Wait_Leaves_A_Command_Taken_A_Little_Later_To_Run()
+    {
+        string id = Engine.NewRequestId();
+        string inFile = Path.Combine(Inbox, id + ".json");
+        Task<int>? dispatcher = null;
+        void Start()
+        {
+            string owner = Dispatcher.OwnerOf(inFile);
+            dispatcher = Task.Run(async () =>
+            {
+                await Task.Delay(1000, Token);
+                return await new Dispatcher(_spool, [owner], Dispatcher.FindPowerShell()).RunAsync();
+            }, Token);
+        }
+        var result = await Engine.ExecuteOrTakeBackAsync(Inbox, Outbox, Start, "Start-Sleep -Seconds 3; 'the end'", id, TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(30), asUser: false, Token);
+        Assert.Equal((true, false), (result.WaitTimedOut, result.NotStarted));
+        Assert.Empty(Directory.GetFiles(Inbox, "*" + Engine.CancelExtension));
+        await dispatcher!;
+        Assert.Contains("the end", Engine.ReadResult(Inbox, Outbox, id).Result!.Output, StringComparison.Ordinal);
+    }
+
     private const FileShare Scanner = FileShare.ReadWrite | FileShare.Delete;
 
     private string Ran => Path.Combine(_spool, "ran.txt");

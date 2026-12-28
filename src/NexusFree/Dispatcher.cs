@@ -140,18 +140,24 @@ internal sealed partial class Dispatcher
     /// a new log is started: the two files keep at most about twice this.</summary>
     internal const long LogLimit = 1024 * 1024;
 
+    /// <summary>How much of each output is kept. A JSON text holds at most 166 million characters: past it, the answer to a
+    /// command that had run could not be written at all.</summary>
+    internal const int OutputLimit = 64 * 1024 * 1024;
+
     private readonly string _inbox, _staging, _outbox, _logs, _logFile;
     private readonly HashSet<string> _owners;
     private readonly string _shell;
     private readonly TimeSpan _commandLimit;
     private readonly long _logLimit;
+    private readonly int _outputLimit;
     private readonly string? _userSid;
 
-    internal Dispatcher(string spoolDir, IEnumerable<string> allowedOwners, string shell, TimeSpan? commandLimit = null, long? logLimit = null, string? userSid = null)
+    internal Dispatcher(string spoolDir, IEnumerable<string> allowedOwners, string shell, TimeSpan? commandLimit = null, long? logLimit = null, string? userSid = null, int outputLimit = OutputLimit)
     {
         _userSid = userSid;
         _commandLimit = commandLimit ?? CommandLimit;
         _logLimit = logLimit ?? LogLimit;
+        _outputLimit = outputLimit;
         _inbox = Path.Combine(spoolDir, "inbox");
         _staging = Path.Combine(spoolDir, "staging");
         _outbox = Path.Combine(spoolDir, "outbox");
@@ -533,10 +539,10 @@ internal sealed partial class Dispatcher
 
     /// <summary>Reads a started command's outputs until it ends, or ends its tree when <paramref name="stopRequested"/>
     /// turns true.</summary>
-    private static async Task<(int ExitCode, string Output, bool Stopped, int ErrorOutputAt)> FollowAsync(ProcessJob tree, Task exit, Func<int> exitCode, Stream standardOutput, Stream standardError, Func<bool>? stopRequested)
+    private async Task<(int ExitCode, string Output, bool Stopped, int ErrorOutputAt)> FollowAsync(ProcessJob tree, Task exit, Func<int> exitCode, Stream standardOutput, Stream standardError, Func<bool>? stopRequested)
     {
-        var stdout = new OutputSink(standardOutput);
-        var stderr = new OutputSink(standardError);
+        var stdout = new OutputSink(standardOutput, _outputLimit);
+        var stderr = new OutputSink(standardError, _outputLimit);
         bool stopped = false;
         while (stopRequested is not null && !stopped && !exit.IsCompleted)
         {
@@ -549,11 +555,18 @@ internal sealed partial class Dispatcher
         await Task.WhenAll(stdout.Completion, stderr.Completion).WaitAsync(OutputGrace)
             .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
 
-        string outText = DecodeOutput(stdout.Snapshot(), OemEncoding(), AnsiEncoding());
-        string errText = DecodeOutput(stderr.Snapshot(), OemEncoding(), AnsiEncoding());
+        string outText = ReadSink(stdout);
+        string errText = ReadSink(stderr);
         string output = outText.Length > 0 && errText.Length > 0 ? outText + "\n" + errText : outText.Length > 0 ? outText : errText;
         int errorOutputAt = string.IsNullOrWhiteSpace(errText) ? -1 : output.Length - errText.Length;
         return (exitCode(), output, stopped, errorOutputAt);
+
+        static string ReadSink(OutputSink sink)
+        {
+            (byte[] bytes, long omitted) = sink.Snapshot();
+            string text = DecodeOutput(bytes, OemEncoding(), AnsiEncoding());
+            return omitted == 0 ? text : text + "\n" + Strings.OutputCut(omitted);
+        }
     }
 
     /// <summary>The system's OEM code page: the console's, written by most native programs (sc.exe, dism, netsh...).</summary>
@@ -921,13 +934,19 @@ internal sealed partial class Dispatcher
     }
 
     /// <summary>Collects a pipe's bytes as they arrive, so the output written so far can be taken even while a
-    /// grandchild still holds the pipe open.</summary>
+    /// grandchild still holds the pipe open. Past the limit they are read and only counted: the command is not held up.</summary>
     private sealed class OutputSink
     {
         private readonly ArrayBufferWriter<byte> _buffer = new();
         private readonly Lock _lock = new();
+        private readonly int _limit;
+        private long _omitted;
 
-        internal OutputSink(Stream source) => Completion = PumpAsync(source);
+        internal OutputSink(Stream source, int limit)
+        {
+            _limit = limit;
+            Completion = PumpAsync(source);
+        }
 
         internal Task Completion { get; }
 
@@ -939,15 +958,20 @@ internal sealed partial class Dispatcher
                 int read;
                 while ((read = await source.ReadAsync(chunk)) > 0)
                 {
-                    lock (_lock) _buffer.Write(chunk.AsSpan(0, read));
+                    lock (_lock)
+                    {
+                        int kept = Math.Min(read, _limit - _buffer.WrittenCount);
+                        _buffer.Write(chunk.AsSpan(0, kept));
+                        _omitted += read - kept;
+                    }
                 }
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
         }
 
-        internal byte[] Snapshot()
+        internal (byte[] Bytes, long Omitted) Snapshot()
         {
-            lock (_lock) return _buffer.WrittenSpan.ToArray();
+            lock (_lock) return (_buffer.WrittenSpan.ToArray(), _omitted);
         }
     }
 }

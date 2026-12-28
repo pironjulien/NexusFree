@@ -29,6 +29,8 @@ public sealed class SetupTests : IDisposable
         Assert.Contains("<UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel>", xml, StringComparison.Ordinal);
         Assert.Contains("<Triggers />", xml, StringComparison.Ordinal);
         Assert.Contains("<MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>", xml, StringComparison.Ordinal);
+        // Without it, Windows gives 7: the commands ran at a below-normal processor and low disk priority.
+        Assert.Contains("<Priority>4</Priority>", xml, StringComparison.Ordinal);
         // No limit of the task's own: it ended the dispatcher without an answer; the dispatcher keeps the limit itself.
         Assert.Contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>", xml, StringComparison.Ordinal);
         Assert.Contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>", xml, StringComparison.Ordinal);
@@ -220,6 +222,26 @@ public sealed class SetupTests : IDisposable
             SystemSetup.Replace(source, target);
         Assert.Equal("new", File.ReadAllText(target));
         Assert.Empty(Directory.GetFiles(root, "*.new-*"));
+    }
+
+    /// <summary>An antivirus reading the new file for a moment failed the installation, with "file not found" on a first one.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_new_file_held_for_a_moment_still_takes_its_place(bool installedBefore)
+    {
+        string copy = Path.Join(root, "NexusFree.exe.new-1");
+        string target = Path.Join(root, "NexusFree.exe");
+        File.WriteAllText(copy, "new");
+        if (installedBefore) File.WriteAllText(target, "old");
+        Task placed;
+        using (new FileStream(copy, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            placed = Task.Run(() => SystemSetup.PutInPlace(copy, target, target + ".old-1"), TestContext.Current.CancellationToken);
+            await Task.WhenAny(placed, Task.Delay(500, TestContext.Current.CancellationToken));
+        }
+        await placed;
+        Assert.Equal("new", File.ReadAllText(target));
     }
 
     private string Junction(string name, string target)

@@ -133,20 +133,28 @@ internal static class SystemSetup
         try
         {
             File.Copy(source, copy);
-            try { File.Move(copy, target, overwrite: true); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                string aside = Path.Combine(directory, $"{name}.old-{mark}");
-                File.Move(target, aside);
-                try { File.Move(copy, target); }
-                catch
-                {
-                    File.Move(aside, target);
-                    throw;
-                }
-            }
+            PutInPlace(copy, target, Path.Combine(directory, $"{name}.old-{mark}"));
         }
         finally { TryDelete(copy); }
+    }
+
+    /// <summary>Renames <paramref name="copy"/> to <paramref name="target"/>, the target renamed <paramref name="aside"/>
+    /// when it cannot be replaced. The first try is made at once: a running target refuses it for as long as it runs.
+    /// Afterwards only the copy can be held, by an antivirus reading the new file: it is waited for.</summary>
+    internal static void PutInPlace(string copy, string target, string aside)
+    {
+        try { File.Move(copy, target, overwrite: true); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            bool replaced = File.Exists(target);
+            if (replaced) File.Move(target, aside);
+            try { Dispatcher.WhenFree(TimeSpan.FromSeconds(10), () => File.Move(copy, target)); }
+            catch when (replaced)
+            {
+                File.Move(aside, target);
+                throw;
+            }
+        }
     }
 
     /// <summary>
@@ -203,15 +211,15 @@ internal static class SystemSetup
     /// The SYSTEM task: no trigger (started on demand by the authorized account), highest run level, on battery too,
     /// no time limit of its own (PT0S: the dispatcher ends a command at <see cref="Dispatcher.CommandLimit"/> and
     /// answers it; the task's former 30 minutes ended the dispatcher without an answer), instances in parallel (each
-    /// takes its own requests from the inbox), running
-    /// <paramref name="engine"/> <c>--dispatch</c>.
+    /// takes its own requests from the inbox), normal priority (4: without it, 7 gives the commands below-normal
+    /// processor and low disk priority), running <paramref name="engine"/> <c>--dispatch</c>.
     /// </summary>
     internal static string TaskXml(string engine) =>
         "<Task version=\"1.3\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">" +
         $"<RegistrationInfo><Description>{SecurityElement.Escape(Description)}</Description></RegistrationInfo>" +
         $"<Principals><Principal id=\"Author\"><UserId>{System.Value}</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>" +
         "<Settings><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>" +
-        "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy>" +
+        "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><MultipleInstancesPolicy>Parallel</MultipleInstancesPolicy><Priority>4</Priority>" +
         "<IdleSettings><Duration>PT10M</Duration><WaitTimeout>PT1H</WaitTimeout><StopOnIdleEnd>true</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>" +
         "<UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine></Settings>" +
         "<Triggers />" +

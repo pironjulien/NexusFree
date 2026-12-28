@@ -5,6 +5,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- A direct `free` call whose wait ran out before the SYSTEM task had taken its request (Codex, Antigravity, any app without
+  background tasks): the request is taken back and the answer says that nothing ran, as background tasks already did. It
+  could run later, a second time if it had been sent again. A command already running is still left to run.
+- A command that writes a huge output (a listing of a whole disk) gets its answer: the first 64 MB of standard output and
+  of standard error are kept, and a line says how much was left out. Its result was lost, and it was said to be interrupted.
+- Commands run at normal priority, as in an administrator terminal: the scheduled task gave them a below-normal processor
+  priority and a low disk priority.
+- Installation and update: an antivirus reading the new program for a moment no longer makes them fail.
+- Journal: a command such as `whoami.exe;hostname.exe`, or on several lines, is recorded as `whoami.exe`. Part of the
+  command's text could be written there as the program's name.
+
 ## [1.7.10] - 2026-12-28
 
 ### Fixed

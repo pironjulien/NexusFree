@@ -74,6 +74,10 @@ internal static class Strings
         $"Ended by NexusFree: still running after {limit}, the longest a command may run. The command and the processes it started were ended. What it had already done is not undone.",
         $"Arrêtée par NexusFree : encore en cours après {limit}, la durée maximale d'une commande. La commande et les processus qu'elle avait lancés ont été arrêtés. Ce qu'elle avait déjà fait n'est pas annulé.");
 
+    internal static string OutputCut(long bytes) => T(
+        $"[NexusFree: output too long, its last {bytes} bytes were not kept. To have it all, redirect it to a file.]",
+        $"[NexusFree : sortie trop longue, ses {bytes} derniers octets n'ont pas été gardés. Pour l'avoir en entier, la rediriger vers un fichier.]");
+
     internal static string StoppedBeforeStart => T(
         "Stopped at the caller's request before it started: nothing ran.",
         "Arrêtée à la demande de l'appelant avant son démarrage : rien n'a été exécuté.");
