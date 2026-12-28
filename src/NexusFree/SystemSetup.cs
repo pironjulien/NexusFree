@@ -140,15 +140,18 @@ internal static class SystemSetup
 
     /// <summary>Renames <paramref name="copy"/> to <paramref name="target"/>, the target renamed <paramref name="aside"/>
     /// when it cannot be replaced. The first try is made at once: a running target refuses it for as long as it runs.
-    /// Afterwards only the copy can be held, by an antivirus reading the new file: it is waited for.</summary>
+    /// Afterwards the copy, which an antivirus may be reading, is waited for before the target moves: the program is not
+    /// missing meanwhile.</summary>
     internal static void PutInPlace(string copy, string target, string aside)
     {
         try { File.Move(copy, target, overwrite: true); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            TimeSpan limit = TimeSpan.FromSeconds(10);
+            Dispatcher.WhenFree(limit, () => new FileStream(copy, FileMode.Open, FileAccess.Read, FileShare.None).Dispose());
             bool replaced = File.Exists(target);
             if (replaced) File.Move(target, aside);
-            try { Dispatcher.WhenFree(TimeSpan.FromSeconds(10), () => File.Move(copy, target)); }
+            try { Dispatcher.WhenFree(limit, () => File.Move(copy, target)); }
             catch when (replaced)
             {
                 File.Move(aside, target);

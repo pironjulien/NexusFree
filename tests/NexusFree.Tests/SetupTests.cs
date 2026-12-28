@@ -239,6 +239,7 @@ public sealed class SetupTests : IDisposable
         {
             placed = Task.Run(() => SystemSetup.PutInPlace(copy, target, target + ".old-1"), TestContext.Current.CancellationToken);
             await Task.WhenAny(placed, Task.Delay(500, TestContext.Current.CancellationToken));
+            Assert.Equal(installedBefore, File.Exists(target)); // the program is never missing while the new file is waited for
         }
         await placed;
         Assert.Equal("new", File.ReadAllText(target));
