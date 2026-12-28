@@ -414,6 +414,29 @@ public sealed class DispatcherTests : IDisposable
         if (oem == 866) Assert.Equal(text + "\r\n", Dispatcher.DecodeOutput(Encoding.UTF8.GetBytes(Encoding.GetEncoding(oem).GetString(Encoding.Unicode.GetBytes(text)) + "\r\n"), Encoding.GetEncoding(oem), Encoding.GetEncoding(ansi)));
     }
 
+    /// <summary>A last line in Chinese or Japanese, without a line break, has no NUL: "東京" came back as "qg¬N".</summary>
+    [Theory]
+    [InlineData("\uFEFF東京", "東京")]
+    [InlineData("\uFEFF日本語", "日本語")]
+    [InlineData("\uFEFF上海は晴れ\r\nBonjour", "上海は晴れ\r\nBonjour")]
+    [InlineData("Windows の状態\r\n東京", "Windows の状態\r\n東京")]
+    [InlineData("Bonjour", "Bonjour")]
+    public void Utf16_Output_Without_A_Last_Line_Break_Is_Read(string written, string expected)
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        foreach (int page in new[] { 850, 932 })
+            Assert.Equal(expected, Dispatcher.DecodeOutput(Encoding.Unicode.GetBytes(written), Encoding.GetEncoding(page), Encoding.GetEncoding(page == 850 ? 1252 : 932)));
+    }
+
+    /// <summary>A French program that ends the output of one in UTF-16 keeps its accents.</summary>
+    [Fact]
+    public void An_Ansi_Last_Line_After_Utf16_Is_Left_As_It_Is()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        byte[] bytes = [.. Encoding.Unicode.GetBytes("Bonjour\r\n"), .. Encoding.GetEncoding(1252).GetBytes("Terminé, déjà installé")];
+        Assert.Equal("Bonjour\r\nTerminé, déjà installé", Dispatcher.DecodeOutput(bytes, Encoding.GetEncoding(850), Encoding.GetEncoding(1252)));
+    }
+
     /// <summary>A list separated by NULs (git ls-files -z) keeps them.</summary>
     [Theory]
     [InlineData("src/a.txt\0src/b.txt\0")]

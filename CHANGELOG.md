@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.9] - 2026-12-28
+
+### Fixed
+- A last line in Chinese or Japanese written in UTF-16 without a line break is read as it is: `東京` came back as `qg¬N`. It is
+  recognized by the byte order mark or by the UTF-16 lines before it.
+
 ## [1.7.8] - 2026-12-26
 
 ### Fixed
@@ -492,7 +498,8 @@ runs the command as `SYSTEM`.
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.8...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.9...HEAD
+[1.7.9]: https://github.com/pironjulien/NexusFree/compare/v1.7.8...v1.7.9
 [1.7.8]: https://github.com/pironjulien/NexusFree/compare/v1.7.7...v1.7.8
 [1.7.7]: https://github.com/pironjulien/NexusFree/compare/v1.7.6...v1.7.7
 [1.7.6]: https://github.com/pironjulien/NexusFree/compare/v1.7.5...v1.7.6

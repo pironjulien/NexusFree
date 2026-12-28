@@ -588,6 +588,7 @@ internal sealed partial class Dispatcher
         var utf8 = new UTF8Encoding(false, true);
         var text = new StringBuilder(bytes.Length);
         int start = 0;
+        bool wideBefore = false; // the output already gave a line in UTF-16
         int[] wideBreaks = [-1, -1]; // the next wide break at an even and at an odd place
         while (start < bytes.Length)
         {
@@ -598,6 +599,7 @@ internal sealed partial class Dispatcher
             {
                 text.Append(wide);
                 start += used;
+                wideBefore = true;
                 continue;
             }
             try
@@ -607,6 +609,16 @@ internal sealed partial class Dispatcher
             }
             catch (DecoderFallbackException)
             {
+                // Chinese or Japanese has no NUL: UTF-16 is known by its byte order mark, or on the last line, without a line
+                // break, by the lines before it.
+                if ((bytes.AsSpan(start).StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE]) || (wideBefore && end == bytes.Length - 1 && bytes[end] != '\n'))
+                    && ReadUtf16Line(bytes.AsSpan(start), out int read, known: true) is { } marked)
+                {
+                    text.Append(marked);
+                    start += read;
+                    wideBefore = true;
+                    continue;
+                }
                 string asOem = ReadMixedLine(bytes.AsSpan(start, count), oem);
                 string? asAnsi = ansi.CodePage == oem.CodePage ? null : ReadMixedLine(bytes.AsSpan(start, count), ansi);
                 text.Append(asAnsi is not null && TextScore(asAnsi) > TextScore(asOem) ? asAnsi : asOem);
@@ -664,8 +676,8 @@ internal sealed partial class Dispatcher
 
     /// <summary>The line of UTF-16 at the start of <paramref name="bytes"/>, line break included, or null when it is not
     /// one. In Latin letters most characters have a NUL as their high byte; in any language, the line ends with a wide line
-    /// break and holds no control character.</summary>
-    private static string? ReadUtf16Line(ReadOnlySpan<byte> bytes, out int used)
+    /// break and holds no control character. <paramref name="known"/>: something else already says that it is UTF-16.</summary>
+    private static string? ReadUtf16Line(ReadOnlySpan<byte> bytes, out int used, bool known = false)
     {
         int pairs = 0, high = 0;
         bool ended = false;
@@ -680,7 +692,7 @@ internal sealed partial class Dispatcher
                 break;
             }
         }
-        if (pairs == 0 || (high * 2 < pairs && !ended)) return null;
+        if (pairs == 0 || (high * 2 < pairs && !ended && !known)) return null;
         try
         {
             string text = new UnicodeEncoding(false, false, true).GetString(bytes[..used]).TrimStart('\uFEFF');
