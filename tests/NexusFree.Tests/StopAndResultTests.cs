@@ -420,12 +420,15 @@ public sealed class StopAndResultTests : IDisposable
         Assert.False(result.WaitTimedOut);
         Assert.Equal(Strings.Interrupted(lost), result.Error);
 
-        // Never taken: said as such, still waiting.
+        // Never taken: taken back, so that it cannot run once its caller was told that it is over.
         string queued = Engine.NewRequestId();
-        Request(queued, "'x'");
+        string waiting = Request(queued, "'x'");
         result = await Follow(queued, TimeSpan.Zero).WaitAsync(TimeSpan.FromSeconds(10), Token);
-        Assert.True(result.WaitTimedOut);
-        Assert.Equal(Strings.StillQueued(queued), result.Error);
+        Assert.False(result.WaitTimedOut);
+        Assert.True(result.NotStarted);
+        Assert.Equal(Strings.NeverTaken(queued), result.Error);
+        Assert.False(File.Exists(waiting));
+        Assert.Equal(RequestState.Unknown, Engine.ReadResult(Inbox, Outbox, queued).State);
     }
 
     /// <summary>The marker held by another instance that lost the race for the request: it was then missing for the

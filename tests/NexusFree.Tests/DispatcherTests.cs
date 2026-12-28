@@ -420,12 +420,24 @@ public sealed class DispatcherTests : IDisposable
     [InlineData("\uFEFF日本語", "日本語")]
     [InlineData("\uFEFF上海は晴れ\r\nBonjour", "上海は晴れ\r\nBonjour")]
     [InlineData("Windows の状態\r\n東京", "Windows の状態\r\n東京")]
+    [InlineData("Bonjour\r\n你好", "Bonjour\r\n你好")] // bytes that are all ASCII: "`O}Y"
+    [InlineData("Bonjour\r\n安装完成。", "Bonjour\r\n安装完成。")]
+    [InlineData("Bonjour\r\n日本語", "Bonjour\r\n日本語")]
+    [InlineData("Bonjour\r\n警告", "Bonjour\r\n警告")]
+    [InlineData("Bonjour\r\n确定", "Bonjour\r\n确定")]
+    [InlineData("Bonjour\r\n关闭", "Bonjour\r\n关闭")]
+    [InlineData("Bonjour\r\n失败", "Bonjour\r\n失败")]
+    [InlineData("Bonjour\r\n结束", "Bonjour\r\n结束")]
+    [InlineData("Bonjour\r\n安装已完成…", "Bonjour\r\n安装已完成…")]
+    [InlineData("Bonjour\r\n“完成”", "Bonjour\r\n“完成”")]
+    [InlineData("Bonjour\r\n完成 — 100", "Bonjour\r\n完成 — 100")]
+    [InlineData("Bonjour\r\n※東京 → 完了 ✔ 🎉", "Bonjour\r\n※東京 → 完了 ✔ 🎉")]
     [InlineData("Bonjour", "Bonjour")]
     public void Utf16_Output_Without_A_Last_Line_Break_Is_Read(string written, string expected)
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-        foreach (int page in new[] { 850, 932 })
-            Assert.Equal(expected, Dispatcher.DecodeOutput(Encoding.Unicode.GetBytes(written), Encoding.GetEncoding(page), Encoding.GetEncoding(page == 850 ? 1252 : 932)));
+        foreach (int page in new[] { 850, 932, 936 })
+            Assert.Equal(expected, Dispatcher.DecodeOutput(Encoding.Unicode.GetBytes(written), Encoding.GetEncoding(page), Encoding.GetEncoding(page == 850 ? 1252 : page)));
     }
 
     /// <summary>A French program that ends the output of one in UTF-16 keeps its accents.</summary>
@@ -435,6 +447,14 @@ public sealed class DispatcherTests : IDisposable
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
         byte[] bytes = [.. Encoding.Unicode.GetBytes("Bonjour\r\n"), .. Encoding.GetEncoding(1252).GetBytes("Terminé, déjà installé")];
         Assert.Equal("Bonjour\r\nTerminé, déjà installé", Dispatcher.DecodeOutput(bytes, Encoding.GetEncoding(850), Encoding.GetEncoding(1252)));
+        // An even number of bytes, or ASCII alone: read as "慰獳⇩" and "潄敮" in UTF-16.
+        foreach (string last in new[] { "passé!", "passés", "été!", "DÉJÀ", "Done", "C:\\>", "OK", "100%", "déjà fait", "[OK]", "[done]", "[pass]", "{}", "[]", "#1", "*a", "a = 1!", "A|B|", "a|b|c|" })
+        {
+            bytes = [.. Encoding.Unicode.GetBytes("Bonjour\r\n"), .. Encoding.GetEncoding(1252).GetBytes(last)];
+            Assert.Equal("Bonjour\r\n" + last, Dispatcher.DecodeOutput(bytes, Encoding.GetEncoding(850), Encoding.GetEncoding(1252)));
+        }
+        bytes = [.. Encoding.Unicode.GetBytes("Bonjour\r\n"), .. Encoding.UTF8.GetBytes("déjà")];
+        Assert.Equal("Bonjour\r\ndéjà", Dispatcher.DecodeOutput(bytes, Encoding.GetEncoding(850), Encoding.GetEncoding(1252)));
     }
 
     /// <summary>A list separated by NULs (git ls-files -z) keeps them.</summary>

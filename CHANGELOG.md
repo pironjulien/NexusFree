@@ -5,6 +5,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.10] - 2026-12-28
+
+### Fixed
+- A command that the SYSTEM task had not taken after ten minutes was said to be over (background task `completed`, `--exec`
+  ending with 124) while its request was still waiting: it could run later, a second time if it had been sent again. The
+  request is now taken back first, and the answer says that nothing ran and nothing will.
+- `tasks/cancel`: a task is `cancelled` only when its command was really stopped. A command that failed by itself just before
+  keeps its real result, and one whose stop is not confirmed is read again where it is. A command stopped while it ran is
+  still `cancelled` after a restart of the server.
+- `NexusFree.exe --version`, which the installer asks of a package not installed yet, no longer writes
+  `~\.nexus\status\free.json`: only a finished installation and a started server do. The file says `installed`, no longer
+  "up to date", which was never checked. The tests no longer write it in the profile of whoever runs them.
+- A last line without a line break, after lines in UTF-16: `你好`, whose bytes are all ASCII, came back as "`O}Y", and (since
+  1.7.9) a short French line such as `passé!` as `慰獳⇩`.
+
 ## [1.7.9] - 2026-12-28
 
 ### Fixed
@@ -498,7 +513,8 @@ runs the command as `SYSTEM`.
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.9...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.10...HEAD
+[1.7.10]: https://github.com/pironjulien/NexusFree/compare/v1.7.9...v1.7.10
 [1.7.9]: https://github.com/pironjulien/NexusFree/compare/v1.7.8...v1.7.9
 [1.7.8]: https://github.com/pironjulien/NexusFree/compare/v1.7.7...v1.7.8
 [1.7.7]: https://github.com/pironjulien/NexusFree/compare/v1.7.6...v1.7.7

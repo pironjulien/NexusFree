@@ -42,8 +42,7 @@ public static class Program
             McpServer.CurrentAgent = Journal.NormalizeAgent(args[agentIndex + 1]);
         }
 
-        WriteStatusFile();
-
+        // No side effect: get.ps1 asks it of a package it has not installed yet.
         if (args.Contains("--version") || args.Contains("-v"))
         {
             Console.WriteLine($"NexusFree v{McpServer.ServerVersion}");
@@ -52,7 +51,13 @@ public static class Program
 
         if (args.Contains("--install"))
         {
-            try { return await Installer.RunAsync(apply: args.Contains("--apply")); }
+            try
+            {
+                bool apply = args.Contains("--apply");
+                int installed = await Installer.RunAsync(apply);
+                if (apply && installed == 0) WriteStatusFile();
+                return installed;
+            }
             catch (Exception ex) when (ex is Installer.InstallException or IOException or UnauthorizedAccessException or InvalidOperationException
                 or System.ComponentModel.Win32Exception or System.Runtime.InteropServices.COMException)
             {
@@ -82,6 +87,7 @@ public static class Program
 
         // Default, or with --mcp: stdio MCP server, which lives as long as its AI session, updates included (a native
         // image: renaming its file aside for an update never takes anything from a running engine).
+        WriteStatusFile();
         await McpServer.RunStdioAsync();
         return 0;
     }
@@ -180,22 +186,23 @@ public static class Program
         }
     }
 
+    /// <summary>Tells NexusSystem which version is installed: the one that was just installed, or that an AI app starts. It
+    /// never looked for a newer one, so it says nothing of "latest". NEXUS_STATUS_HOME moves the file (the tests).</summary>
     public static void WriteStatusFile()
     {
         try
         {
-            var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            var dir = System.IO.Path.Combine(user, ".nexus", "status");
+            var dir = Environment.GetEnvironmentVariable("NEXUS_STATUS_HOME") is { Length: > 0 } moved ? moved
+                : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nexus", "status");
             System.IO.Directory.CreateDirectory(dir);
             var file = System.IO.Path.Combine(dir, "free.json");
             var json = $$"""
             {
               "product": "free",
               "version": "{{McpServer.ServerVersion}}",
-              "latest": "{{McpServer.ServerVersion}}",
               "state": "idle",
               "checked_at": "{{DateTimeOffset.UtcNow:o}}",
-              "message": "up to date"
+              "message": "installed"
             }
             """;
             System.IO.File.WriteAllText(file, json);

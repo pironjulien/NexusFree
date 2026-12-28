@@ -30,6 +30,9 @@ public sealed class CommandResult
     /// <summary>The request was taken back before any dispatcher had it: nothing ran, and nothing will.</summary>
     internal bool NotStarted { get; init; }
 
+    /// <summary>A stop was asked and its end could not be confirmed: the command may still be running.</summary>
+    internal bool StopUncertain { get; init; }
+
     /// <summary>No answer came within the wait: the command may still be running.</summary>
     internal bool WaitTimedOut { get; init; }
 
@@ -214,23 +217,34 @@ public sealed class Engine
     /// <summary>How long each wait of <see cref="FollowAsync"/> lasts before it looks at where the request is.</summary>
     internal static readonly TimeSpan FollowSlice = TimeSpan.FromSeconds(15);
 
-    /// <summary>How long a request may stay in the inbox before its caller is told that it still waits.</summary>
+    /// <summary>How long a request may stay in the inbox (each one starts its own dispatcher: it is taken at once, or nothing
+    /// takes it) before it is taken back, so that it never runs after its caller was told that it did not.</summary>
     internal static readonly TimeSpan QueueLimit = TimeSpan.FromMinutes(10);
 
     /// <summary>Waits for the answer to <paramref name="id"/> as long as its command runs. It ends without one only when
     /// no dispatcher holds the request any more (its SYSTEM task was interrupted) or none took it within
-    /// <paramref name="queueLimit"/>.</summary>
+    /// <paramref name="queueLimit"/>: it is then taken back. Left there (until 28/12/2026), it was said to be over and could
+    /// still run later, a second time if its caller had sent it again.</summary>
     internal static async Task<CommandResult> FollowAsync(string inboxDir, string outboxDir, string id, TimeSpan slice, TimeSpan queueLimit, TimeSpan grace, CancellationToken stop)
     {
         DateTime queuedUntil = DateTime.UtcNow + queueLimit;
-        int unknown = 0;
+        int unknown = 0, held = 0;
         while (true)
         {
             CommandResult result = await WaitOrStopAsync(inboxDir, outboxDir, id, slice, grace, CancellationToken.None, stop, keep: true);
             if (!result.WaitTimedOut) return result;
             RequestState state = ReadResult(inboxDir, outboxDir, id).State;
             if (state == RequestState.Queued && DateTime.UtcNow >= queuedUntil)
-                return new CommandResult { Id = id, ExitCode = result.ExitCode, WaitTimedOut = true, Error = Strings.StillQueued(id) };
+            {
+                // Not taken back: a dispatcher has just taken it, or something holds it for a moment. It is followed on.
+                if (Withdraw(inboxDir, id) == Withdrawal.Done) return new CommandResult { Id = id, ExitCode = 1, NotStarted = true, Error = Strings.NeverTaken(id) };
+                // Held for good: a stop request is left for whoever gets to it, and the answer says that it is not certain.
+                if (++held > 3 && ReadResult(inboxDir, outboxDir, id).State == RequestState.Queued)
+                {
+                    CommandResult last = await StopAsync(inboxDir, Path.Combine(outboxDir, $"{id}.json"), id, grace, keep: true);
+                    return last.NotStarted ? new CommandResult { Id = id, ExitCode = 1, NotStarted = true, Error = Strings.NeverTaken(id) } : last;
+                }
+            }
             // Twice in a row: a request between two states is never taken for an interrupted one.
             unknown = state == RequestState.Unknown ? unknown + 1 : 0;
             if (unknown >= 2) return new CommandResult { Id = id, ExitCode = 1, Error = Strings.Interrupted(id) };
@@ -294,7 +308,7 @@ public sealed class Engine
                 CommandResult stopped = await StopAsync(inboxDir, Path.Combine(outboxDir, $"{id}.json"), id, grace, keep);
                 if (stopped.NotStarted) return notStarted;
                 if (!stopped.Stopped && stopped.Finished.Length > 0) return stopped; // it ended by itself first
-                return new CommandResult { Id = id, Success = false, ExitCode = stopped.ExitCode, Stopped = stopped.Stopped, Output = stopped.Output, ErrorOutputAt = stopped.ErrorOutputAt, Started = stopped.Started, Finished = stopped.Finished, Error = cause + "\n" + stopped.Error };
+                return new CommandResult { Id = id, Success = false, ExitCode = stopped.ExitCode, Stopped = stopped.Stopped, StopUncertain = stopped.StopUncertain, Output = stopped.Output, ErrorOutputAt = stopped.ErrorOutputAt, Started = stopped.Started, Finished = stopped.Finished, Error = cause + "\n" + stopped.Error };
             }
             // Gone: another call's dispatcher took it and runs it. Its answer is waited for.
         }
@@ -330,7 +344,7 @@ public sealed class Engine
         try { await File.WriteAllBytesAsync(marker, []); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new CommandResult { Id = id, Success = false, ExitCode = CancelledExitCode, Error = Strings.StopNotSent(id, ex.Message) };
+            return new CommandResult { Id = id, Success = false, ExitCode = CancelledExitCode, StopUncertain = true, Error = Strings.StopNotSent(id, ex.Message) };
         }
 
         if (request == Withdrawal.Held) request = await WithdrawAsync(inboxDir, id, grace);
@@ -345,7 +359,7 @@ public sealed class Engine
         if (answer.WaitTimedOut)
         {
             // The stop request stays: the dispatcher that gets to the request later honours it.
-            return new CommandResult { Id = id, Success = false, ExitCode = CancelledExitCode, Error = Strings.StopUnconfirmed(id, grace.TotalSeconds) };
+            return new CommandResult { Id = id, Success = false, ExitCode = CancelledExitCode, StopUncertain = true, Error = Strings.StopUnconfirmed(id, grace.TotalSeconds) };
         }
         try { File.Delete(marker); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         return answer;
@@ -394,10 +408,14 @@ public sealed class Engine
     }
 
     /// <summary>Asks for request <paramref name="id"/> to be stopped, without waiting for its end (its answer stays to be
-    /// read): withdrawn when nothing ran yet, otherwise ended by its dispatcher.</summary>
-    internal static void RequestStop(string id)
+    /// read): withdrawn when nothing ran yet (true: nothing ran, and nothing will), otherwise ended by its dispatcher.</summary>
+    internal static bool RequestStop(string id) => RequestStop(InboxDir, id);
+
+    internal static bool RequestStop(string inboxDir, string id)
     {
-        if (Withdraw(InboxDir, id) != Withdrawal.Done) File.WriteAllBytes(Path.Combine(InboxDir, id + CancelExtension), []);
+        if (Withdraw(inboxDir, id) == Withdrawal.Done) return true;
+        File.WriteAllBytes(Path.Combine(inboxDir, id + CancelExtension), []);
+        return false;
     }
 
     /// <summary>Where request <paramref name="id"/> is, with its result once answered. Reads the spool only, as the

@@ -87,15 +87,17 @@ public sealed class StatelessMcpTests : IDisposable
     /// <summary>A cancelled task said "cancelled" and "running" at once, and dropped what the stop had given: the command
     /// may still run, or had ended by itself.</summary>
     [Theory]
-    [InlineData(true, "cancelled", "may still be running")]
-    [InlineData(false, "completed", null)]
-    public async Task A_cancelled_task_tells_what_became_of_its_command(bool isError, string status, string? message)
+    [InlineData(true, McpServer.StopConfirmed, "cancelled", "the text")]
+    [InlineData(true, McpServer.StopUnconfirmed, "completed", null)] // unless the spool says that it still runs
+    [InlineData(true, null, "completed", null)] // it failed by itself first
+    [InlineData(false, null, "completed", null)]
+    public async Task A_cancelled_task_tells_what_became_of_its_command(bool isError, string? stop, string status, string? message)
     {
         var answer = new TaskCompletionSource();
         McpServer.BackgroundCall = async (_, _, _) =>
         {
             await answer.Task;
-            return new JsonObject { ["result"] = McpServer.ToolResult("may still be running", isError) };
+            return new JsonObject { ["result"] = McpServer.ToolResult("the text", isError, stop) };
         };
         string id = (await Ask(Modern("tools/call", new JsonObject { ["name"] = "free", ["arguments"] = new JsonObject { ["command"] = "x" } })))!["result"]!["taskId"]!.ToString();
         async Task<JsonNode> Get() => (await Ask(Modern("tasks/get", new JsonObject { ["taskId"] = id })))!["result"]!;
@@ -110,6 +112,7 @@ public sealed class StatelessMcpTests : IDisposable
             ended = await Get();
         }
         Assert.Equal((status, message), (ended["status"]!.ToString(), ended["statusMessage"]?.ToString()));
+        if (status == "completed") Assert.Equal(isError, ended["result"]!["isError"]!.GetValue<bool>());
     }
 
     /// <summary>After a restart of the server, a command still running under SYSTEM was an "unknown task".</summary>
@@ -123,7 +126,13 @@ public sealed class StatelessMcpTests : IDisposable
         var done = StatelessMcp.FromSpool(id, new RequestStatus(RequestState.Done, new CommandResult { Id = id, Success = true, Output = "the end" }))!;
         Assert.Equal("completed", done["status"]!.ToString());
         Assert.Contains("the end", done["result"]!["content"]![0]!["text"]!.ToString(), StringComparison.Ordinal);
+        var stopped = StatelessMcp.FromSpool(id, new RequestStatus(RequestState.Done, new CommandResult { Id = id, Stopped = true, ExitCode = Engine.CancelledExitCode, Error = Strings.Stopped }))!;
+        Assert.Equal("cancelled", stopped["status"]!.ToString()); // the verdict it had before the restart
+        Assert.Contains(Strings.Stopped, stopped["statusMessage"]!.ToString(), StringComparison.Ordinal);
         Assert.Null(StatelessMcp.FromSpool(id, new RequestStatus(RequestState.Unknown)));
+        // Taken back before anything ran: said cancelled, not unknown.
+        var withdrawn = StatelessMcp.Shape(StatelessMcp.Withdrawn(id, null));
+        Assert.Equal(("cancelled", Strings.StoppedBeforeStart), (withdrawn["status"]!.ToString(), withdrawn["statusMessage"]!.ToString()));
     }
 
     /// <summary>Every command became a task to come back to, even one of a second.</summary>

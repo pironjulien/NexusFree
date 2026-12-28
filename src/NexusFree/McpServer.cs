@@ -12,7 +12,7 @@ namespace NexusFree;
 public sealed class McpServer
 {
     public const string ServerName = "nexus-free";
-    public const string ServerVersion = "1.7.9";
+    public const string ServerVersion = "1.7.10";
     public static string? ConfiguredAgent { get; set; }
     public static string CurrentAgent { get; set; } = Journal.UnknownAgent;
     private static readonly HashSet<string> Protocols = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -282,6 +282,7 @@ public sealed class McpServer
             var args = paramsObj?["arguments"] as JsonObject ?? new JsonObject();
 
             bool isError = false;
+            string? stop = null;
             string resultText;
             var sw = Stopwatch.StartNew();
 
@@ -299,6 +300,7 @@ public sealed class McpServer
                     var res = taskId is not null ? await Engine.ExecuteToEndAsync(command, taskId, asUser, ct) : await Engine.ExecuteAsync(command, timeout, asUser, ct);
                     sw.Stop();
                     isError = !res.Success;
+                    stop = res.Stopped ? StopConfirmed : res.StopUncertain ? StopUnconfirmed : null;
                     resultText = FormatResult(res);
 
                     JournalFree(command, res, sw.Elapsed.TotalMilliseconds, asUser);
@@ -353,7 +355,7 @@ public sealed class McpServer
             {
                 ["jsonrpc"] = "2.0",
                 ["id"] = id?.DeepClone(),
-                ["result"] = ToolResult(resultText, isError)
+                ["result"] = ToolResult(resultText, isError, stop)
             };
         }
 
@@ -369,11 +371,20 @@ public sealed class McpServer
         };
     }
 
-    internal static JsonObject ToolResult(string text, bool isError) => new()
+    internal static JsonObject ToolResult(string text, bool isError, string? stop = null)
     {
-        ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text }),
-        ["isError"] = isError,
-    };
+        var result = new JsonObject
+        {
+            ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text }),
+            ["isError"] = isError,
+        };
+        if (stop is not null) result["_meta"] = new JsonObject { [MetaStop] = stop };
+        return result;
+    }
+
+    /// <summary>In a result's _meta, only when a stop was asked and did not come too late: whether the command's end is known
+    /// (<see cref="StatelessMcp"/> gives the task its status from it, not from the text).</summary>
+    internal const string MetaStop = "io.github.pironjulien/nexus-free-stop", StopConfirmed = "confirmed", StopUnconfirmed = "unconfirmed";
 
     private static void RefuseUnknown(JsonObject args, params string[] known)
     {

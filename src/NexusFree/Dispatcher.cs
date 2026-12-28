@@ -602,17 +602,25 @@ internal sealed partial class Dispatcher
                 wideBefore = true;
                 continue;
             }
+            // The last line, without a line break, after lines in UTF-16.
+            bool lastAfterWide = wideBefore && end == bytes.Length - 1 && bytes[end] != '\n';
             try
             {
                 string line = utf8.GetString(bytes, start, count);
+                // Short Chinese can be made of ASCII bytes only: "你好" is "`O}Y".
+                if (lastAfterWide && Ascii.IsValid(line) && ReadWideEnd(bytes.AsSpan(start), oem, ansi) is { } wideEnd) line = wideEnd;
                 text.Append(line.Contains('\0', StringComparison.Ordinal) ? RepairCaptured(line, oem) : line);
             }
             catch (DecoderFallbackException)
             {
                 // Chinese or Japanese has no NUL: UTF-16 is known by its byte order mark, or on the last line, without a line
                 // break, by the lines before it.
-                if ((bytes.AsSpan(start).StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE]) || (wideBefore && end == bytes.Length - 1 && bytes[end] != '\n'))
-                    && ReadUtf16Line(bytes.AsSpan(start), out int read, known: true) is { } marked)
+                if (lastAfterWide && ReadWideEnd(bytes.AsSpan(start), oem, ansi) is { } wideEnd)
+                {
+                    text.Append(wideEnd);
+                    break;
+                }
+                if (bytes.AsSpan(start).StartsWith((ReadOnlySpan<byte>)[0xFF, 0xFE]) && ReadUtf16Line(bytes.AsSpan(start), out int read, known: true) is { } marked)
                 {
                     text.Append(marked);
                     start += read;
@@ -670,6 +678,45 @@ internal sealed partial class Dispatcher
             from = i;
         }
         return text.Append(page.GetString(line[from..])).ToString();
+    }
+
+    /// <summary>The last line of an output already read in UTF-16, when it is one too; null when it is another program's text in
+    /// one byte per character ("passé!", which UTF-16 reads as "慰獳⇩"). Two or three characters can be read both ways: UTF-16 is
+    /// kept unless it gives no letters of a current script, or the single bytes read as words.</summary>
+    private static string? ReadWideEnd(ReadOnlySpan<byte> bytes, Encoding oem, Encoding ansi)
+    {
+        if (bytes.Length % 2 != 0 || ReadUtf16Line(bytes, out int used, known: true) is not { Length: > 0 } wide || used != bytes.Length) return null;
+        // ASCII is ASCII ("Done", "[OK]", "{}"), but for what no program writes: "`O}Y".
+        if (Ascii.IsValid(bytes)) return wide.All(IsCurrent) && bytes.Length >= 4 && OddSigns(Encoding.ASCII.GetString(bytes)) * 5 >= bytes.Length * 2 ? wide : null;
+        foreach (Encoding page in new[] { oem, ansi })
+            if (page.IsSingleByte && IsWords(page.GetString(bytes))) return null;
+        return wide.All(c => IsCurrent(c) || IsSign(c)) ? wide : null;
+
+        // The signs such a text holds: “完成…”, 完成 → 100, ※, and what needs two code units (an emoji).
+        static bool IsSign(char c) => char.IsSurrogate(c) || c is >= '\u0080' and <= '\u00FF' or >= '\u2010' and <= '\u2027' or >= '\u2030' and <= '\u205E' or >= '\u2190' and <= '\u2193' or >= '\u2460' and <= '\u27BF';
+
+        // Words keep to one case, but for their first letter; the bytes of Chinese or Japanese do not ("sQÝò", "1Y%ì").
+        static bool IsWords(string text)
+        {
+            int lower = 0, upper = 0;
+            foreach (char c in text)
+            {
+                if (char.IsLower(c) || c is ' ' or '\u00A0') lower++;
+                else if (char.IsUpper(c)) upper++;
+                else if (!char.IsAsciiDigit(c) && !".,:;!?'\"()%/-_…’«»°".Contains(c, StringComparison.Ordinal)) return false;
+            }
+            return Math.Max(lower, upper) * 4 >= text.Length * 3;
+        }
+
+        // Signs outside words, once the pairs of brackets are taken away.
+        static int OddSigns(string text)
+        {
+            foreach (string pair in new[] { "[]", "{}", "<>" })
+                if (text.Contains(pair[0], StringComparison.Ordinal) && text.Count(c => c == pair[0]) == text.Count(c => c == pair[1])) text = text.Replace(pair[..1], "", StringComparison.Ordinal).Replace(pair[1..], "", StringComparison.Ordinal);
+            return text.Count(c => "`{}[]<>^~".Contains(c, StringComparison.Ordinal));
+        }
+        // Han without its rare extension A nor the phonetic signs before it, any other letter, and the punctuation of East Asia.
+        static bool IsCurrent(char c) => c < '\u0080' || c is >= '\u3000' and <= '\u30FF' or >= '\uFF00' and <= '\uFFEF' || (char.IsLetter(c) && c is not (>= '\u3100' and <= '\u4DBF'));
     }
 
     private const int Utf16LineLimit = 65536;

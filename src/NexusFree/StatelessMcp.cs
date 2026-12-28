@@ -83,7 +83,7 @@ internal static class StatelessMcp
         }
     }
 
-    private sealed class Entry
+    internal sealed class Entry
     {
         public required string Id { get; init; }
         public required DateTimeOffset Created { get; init; }
@@ -92,6 +92,8 @@ internal static class StatelessMcp
         public JsonObject? Result { get; set; }
         public JsonObject? Failure { get; set; }
         public string? Message { get; set; }
+        /// <summary>Its stop was asked and not confirmed: the spool, not this entry, says where its command is.</summary>
+        public bool Uncertain { get; set; }
         public required CancellationTokenSource Stop { get; init; }
         public readonly object Gate = new();
     }
@@ -100,7 +102,7 @@ internal static class StatelessMcp
 
     private static string Stamp(DateTimeOffset at) => at.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture);
 
-    private static JsonObject Shape(Entry task)
+    internal static JsonObject Shape(Entry task)
     {
         lock (task.Gate)
         {
@@ -147,10 +149,11 @@ internal static class StatelessMcp
             }
             lock (task.Gate)
             {
-                // Cancelled, but it had ended by itself first: its real result. Otherwise what became of the stop, which may
-                // be that the command could not be confirmed as ended.
-                bool worked = status == "completed" && result?["isError"]?.GetValue<bool>() == false;
-                task.Status = task.Stop.IsCancellationRequested && !worked ? "cancelled" : status;
+                // Cancelled only when the command was really stopped. It had ended by itself first, well or badly: its real
+                // result. Its end could not be confirmed: said as such, then read in the spool.
+                string? stop = result?["_meta"]?[McpServer.MetaStop]?.ToString();
+                task.Status = stop == McpServer.StopConfirmed ? "cancelled" : status;
+                task.Uncertain = stop == McpServer.StopUnconfirmed;
                 task.Result = result; task.Failure = failure;
                 task.Message = task.Status == "cancelled" ? result?["content"]?[0]?["text"]?.ToString().Trim() : null;
                 task.Updated = DateTimeOffset.UtcNow;
@@ -186,7 +189,8 @@ internal static class StatelessMcp
     {
         Purge();
         if (taskId is null) return null;
-        return Tasks.TryGetValue(taskId, out var task) ? Shape(task) : FromSpool(taskId, Engine.ReadResult(taskId));
+        if (!Tasks.TryGetValue(taskId, out var task)) return FromSpool(taskId, Engine.ReadResult(taskId));
+        return task.Uncertain && FromSpool(taskId, Engine.ReadResult(taskId)) is { } now ? now : Shape(task);
     }
 
     /// <summary>A task this server did not start (it was restarted since), as the spool tells it; null when it does not.</summary>
@@ -198,8 +202,10 @@ internal static class StatelessMcp
         if (status.State == RequestState.Done)
         {
             var (text, isError) = McpServer.FormatStatus(taskId, status);
-            task.Status = "completed";
-            task.Message = null;
+            // The same verdict as before the restart.
+            bool stopped = status.Result?.Stopped == true;
+            task.Status = stopped ? "cancelled" : "completed";
+            task.Message = stopped ? text.Trim() : null;
             task.Result = McpServer.ToolResult(text, isError);
         }
         task.Stop.Dispose();
@@ -211,10 +217,11 @@ internal static class StatelessMcp
     public static bool CancelTask(string? taskId)
     {
         if (taskId is null) return false;
-        if (!Tasks.TryGetValue(taskId, out var task))
+        // Not known here, or its first stop could not be confirmed nor perhaps written: asked again of the spool.
+        if (!Tasks.TryGetValue(taskId, out var task) || task.Uncertain)
         {
             if (Engine.ReadResult(taskId).State is not (RequestState.Running or RequestState.Queued)) return false;
-            Engine.RequestStop(taskId);
+            if (Engine.RequestStop(taskId)) Tasks[taskId] = Withdrawn(taskId, task?.Created);
             return true;
         }
         lock (task.Gate)
@@ -223,6 +230,16 @@ internal static class StatelessMcp
         }
         try { task.Stop.Cancel(); } catch (ObjectDisposedException) { } // already ended
         return true;
+    }
+
+    /// <summary>A request taken back before anything ran leaves nothing in the spool: its end is kept here, or it would be an
+    /// unknown task.</summary>
+    internal static Entry Withdrawn(string taskId, DateTimeOffset? created)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var stop = new CancellationTokenSource();
+        stop.Cancel();
+        return new Entry { Id = taskId, Created = created ?? now, Updated = now, Status = "cancelled", Message = Strings.StoppedBeforeStart, Stop = stop };
     }
 
     private static void Purge()

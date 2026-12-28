@@ -54,6 +54,10 @@ internal static class Strings
         $"[NexusFree] Request {id} is waiting for the SYSTEM task: nothing ran yet.",
         $"[NexusFree] La requête {id} attend la tâche SYSTEM : rien n'a encore été exécuté.");
 
+    internal static string NeverTaken(string id) => T(
+        $"The SYSTEM task did not take request {id}: it was taken back, nothing ran and nothing will. free_status says what the task does; the command can be sent again.",
+        $"La tâche SYSTEM n'a pas pris la requête {id} : elle a été retirée, rien n'a été exécuté et rien ne le sera. free_status dit où en est la tâche ; la commande peut être renvoyée.");
+
     internal static string UnknownRequest(string id) => T(
         $"No result and no running command for request {id}: unknown id, a result older than 24 hours (removed), or a SYSTEM task interrupted before it answered.",
         $"Ni résultat ni commande en cours pour la requête {id} : identifiant inconnu, résultat de plus de 24 heures (supprimé), ou tâche SYSTEM interrompue avant de répondre.");

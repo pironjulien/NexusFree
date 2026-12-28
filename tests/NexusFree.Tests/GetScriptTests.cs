@@ -51,6 +51,7 @@ public sealed class GetScriptTests : IDisposable
         info.Environment.Remove("PSModulePath");
         info.Environment["NEXUS_FREE_SOURCE"] = Zip;
         info.Environment["NEXUS_FREE_HOME"] = Home;
+        info.Environment["NEXUS_STATUS_HOME"] = Path.Join(root, "status"); // its own: other tests start servers that write theirs
         using var process = Process.Start(info)!;
         process.StandardInput.Close();
         var stdout = process.StandardOutput.ReadToEndAsync();
@@ -71,6 +72,8 @@ public sealed class GetScriptTests : IDisposable
         Assert.True(again == 0, "a second run (update) must succeed: " + againOutput);
         Assert.Single(Directory.GetDirectories(Path.Join(Home, "releases")));
         Assert.Empty(Directory.GetDirectories(Home, "staging-*"));
+        // Asking a package for its version writes nothing: the profile of whoever runs the tests got "up to date" from it.
+        Assert.False(File.Exists(Path.Join(root, "status", "free.json")));
     }
 
     [Theory]

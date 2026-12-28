@@ -25,6 +25,21 @@ public sealed class CommandLineTests
     [InlineData("--mcp --agent", "--agent")]
     public void An_unknown_argument_is_named(string line, string expected) => Assert.Equal(expected, Program.UnknownArgument(Split(line)));
 
+    /// <summary>The state NexusSystem reads: the version installed, never "up to date" since nothing was compared.</summary>
+    [Fact]
+    public void The_status_file_says_what_is_installed_and_nothing_it_did_not_check()
+    {
+        string file = Path.Combine(TestEnvironment.StatusHome, "free.json");
+        Program.WriteStatusFile();
+        try
+        {
+            var status = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!;
+            Assert.Equal((McpServer.ServerVersion, "installed"), (status["version"]!.ToString(), status["message"]!.ToString()));
+            Assert.Null(status["latest"]);
+        }
+        finally { File.Delete(file); }
+    }
+
     /// <summary>Programs that elevate through the command line left no line in the shared journal.</summary>
     [Fact]
     public async Task Result_and_exec_are_journaled_from_the_command_line()

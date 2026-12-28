@@ -9,12 +9,15 @@ internal static class TestEnvironment
 {
     internal static readonly string JournalHome = Path.Combine(Path.GetTempPath(), "nexusfree-tests-" + Guid.NewGuid().ToString("N"));
 
+    internal static readonly string StatusHome = Path.Combine(JournalHome, "status");
+
     [ModuleInitializer]
     internal static void Initialize()
     {
         Directory.CreateDirectory(JournalHome);
         Environment.SetEnvironmentVariable("NEXUS_JOURNAL_HOME", JournalHome);
         Environment.SetEnvironmentVariable("NEXUS_JOURNAL", "1");
+        Environment.SetEnvironmentVariable("NEXUS_STATUS_HOME", StatusHome); // inherited by the engines the tests start
         Environment.SetEnvironmentVariable("NEXUS_AGENT", null);
         AppDomain.CurrentDomain.ProcessExit += (_, _) => DeleteOwnTemporary(JournalHome);
     }
