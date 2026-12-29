@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.11] - 2026-12-29
+
 ### Fixed
 - A direct `free` call whose wait ran out before the SYSTEM task had taken its request (Codex, Antigravity, any app without
   background tasks): the request is taken back and the answer says that nothing ran, as background tasks already did. It
@@ -531,7 +533,8 @@ runs the command as `SYSTEM`.
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.10...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.11...HEAD
+[1.7.11]: https://github.com/pironjulien/NexusFree/compare/v1.7.10...v1.7.11
 [1.7.10]: https://github.com/pironjulien/NexusFree/compare/v1.7.9...v1.7.10
 [1.7.9]: https://github.com/pironjulien/NexusFree/compare/v1.7.8...v1.7.9
 [1.7.8]: https://github.com/pironjulien/NexusFree/compare/v1.7.7...v1.7.8
