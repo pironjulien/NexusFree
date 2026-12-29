@@ -541,6 +541,50 @@ public sealed class StopAndResultTests : IDisposable
         Assert.Empty(Directory.GetFiles(Inbox));
     }
 
+    /// <summary>Held for longer than it is tried to be taken back, the request of a direct call was left as it was: the next
+    /// dispatcher ran it.</summary>
+    [Fact]
+    public async Task A_Direct_Call_That_Cannot_Be_Taken_Back_Never_Runs_Later()
+    {
+        FileStream? scanner = null;
+        try
+        {
+            string id = Engine.NewRequestId();
+            var limit = TimeSpan.FromMilliseconds(300);
+            var result = await Engine.ExecuteOrTakeBackAsync(Inbox, Outbox, () => scanner = HoldTheRequest(FileShare.Read), LeavesATrace, id, TimeSpan.FromMilliseconds(100), limit, asUser: false, Token, limit);
+            Assert.Equal((false, true, Strings.StopUnconfirmed(id, 0.3)), (result.NotStarted, result.StopUncertain, result.Error));
+            await scanner!.DisposeAsync();
+            await RunALaterDispatcherAsync();
+            Assert.False(File.Exists(Ran));
+            Assert.True(Engine.ReadResult(Inbox, Outbox, id).Result!.Stopped);
+        }
+        finally { scanner?.Dispose(); }
+    }
+
+    /// <summary>Taken and answered while it was tried to be taken back: the answer was there, "timed out" was said. The
+    /// command, taken, is not asked to stop.</summary>
+    [Fact]
+    public async Task A_Direct_Call_Answered_At_The_Last_Moment_Gives_Its_Answer()
+    {
+        string id = Engine.NewRequestId();
+        Task answered = Task.CompletedTask;
+        void Start()
+        {
+            var taking = new FileStream(Path.Combine(Inbox, id + ".json"), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1, FileOptions.DeleteOnClose);
+            answered = Task.Run(async () =>
+            {
+                await Task.Delay(1500, Token);
+                new Dispatcher(_spool, [], Dispatcher.FindPowerShell()).WriteAnswer(id, true, 0, "the end", "", DateTimeOffset.Now, DateTimeOffset.Now);
+                await taking.DisposeAsync(); // out of the inbox
+            }, Token);
+        }
+        // Zero: the wait is over at once, and the request is tried to be taken back until it is gone.
+        var result = await Engine.ExecuteOrTakeBackAsync(Inbox, Outbox, Start, "'x'", id, TimeSpan.Zero, TimeSpan.Zero, asUser: false, Token, TimeSpan.FromSeconds(30));
+        await answered;
+        Assert.Equal((true, "the end"), (result.Success, result.Output));
+        Assert.Empty(Directory.GetFiles(Inbox));
+    }
+
     /// <summary>A wait shorter than the SYSTEM task's start leaves the command to run, and its result to be read.</summary>
     [Fact]
     public async Task A_Short_Wait_Leaves_A_Command_Taken_A_Little_Later_To_Run()

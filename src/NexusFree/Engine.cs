@@ -210,20 +210,39 @@ public sealed class Engine
     internal static readonly TimeSpan StartLimit = TimeSpan.FromSeconds(30);
 
     /// <summary>Runs <paramref name="command"/> and waits <paramref name="timeout"/> for its answer. A request that nothing took
-    /// by then, nor within <paramref name="startLimit"/>, is taken back as in <see cref="FollowAsync"/>.</summary>
-    internal static async Task<CommandResult> ExecuteOrTakeBackAsync(string inboxDir, string outboxDir, Action startTask, string command, string id, TimeSpan timeout, TimeSpan startLimit, bool asUser, CancellationToken stop)
+    /// by then, nor within <paramref name="startLimit"/>, is taken back as in <see cref="FollowAsync"/>: tried for
+    /// <paramref name="withdrawLimit"/>, then left a stop request when something still holds it.</summary>
+    internal static async Task<CommandResult> ExecuteOrTakeBackAsync(string inboxDir, string outboxDir, Action startTask, string command, string id, TimeSpan timeout, TimeSpan startLimit, bool asUser, CancellationToken stop, TimeSpan? withdrawLimit = null)
     {
+        TimeSpan limit = withdrawLimit ?? WithdrawLimit;
         long from = Environment.TickCount64;
         CommandResult result = await ExecuteAsync(inboxDir, outboxDir, startTask, command, id, timeout, asUser, keep: false, CancellationToken.None, stop);
         if (!result.WaitTimedOut) return result;
         while (ReadResult(inboxDir, outboxDir, id).State == RequestState.Queued)
         {
             if (Environment.TickCount64 - from >= startLimit.TotalMilliseconds)
-                return await WithdrawAsync(inboxDir, id, WithdrawLimit) == Withdrawal.Done ? new CommandResult { Id = id, ExitCode = 1, NotStarted = true, Error = Strings.NeverTaken(id) } : result;
+            {
+                Withdrawal request = await WithdrawAsync(inboxDir, id, limit);
+                if (request == Withdrawal.Done) return NeverTaken(id);
+                if (request == Withdrawal.Held) return await StopHeldAsync(inboxDir, outboxDir, id, limit, keep: false);
+                break; // a dispatcher has just taken it
+            }
             CommandResult late = await WaitOrStopAsync(inboxDir, outboxDir, id, TimeSpan.FromMilliseconds(250), StopGrace, CancellationToken.None, stop);
             if (!late.WaitTimedOut) return late;
         }
-        return result;
+        // Answered since the last wait: that answer is given.
+        CommandResult last = await WaitOrStopAsync(inboxDir, outboxDir, id, TimeSpan.Zero, StopGrace, CancellationToken.None, stop);
+        return last.WaitTimedOut ? result : last;
+    }
+
+    private static CommandResult NeverTaken(string id) => new() { Id = id, ExitCode = 1, NotStarted = true, Error = Strings.NeverTaken(id) };
+
+    /// <summary>A request that nothing took and that something holds for good: a stop request is left for whoever gets to it,
+    /// and the answer says that it is not certain.</summary>
+    private static async Task<CommandResult> StopHeldAsync(string inboxDir, string outboxDir, string id, TimeSpan grace, bool keep)
+    {
+        CommandResult last = await StopAsync(inboxDir, Path.Combine(outboxDir, $"{id}.json"), id, grace, keep);
+        return last.NotStarted ? NeverTaken(id) : last;
     }
 
     /// <summary>Runs <paramref name="command"/> and waits for its end however long it takes (<see cref="Dispatcher.CommandLimit"/>
@@ -258,13 +277,9 @@ public sealed class Engine
             if (state == RequestState.Queued && DateTime.UtcNow >= queuedUntil)
             {
                 // Not taken back: a dispatcher has just taken it, or something holds it for a moment. It is followed on.
-                if (Withdraw(inboxDir, id) == Withdrawal.Done) return new CommandResult { Id = id, ExitCode = 1, NotStarted = true, Error = Strings.NeverTaken(id) };
-                // Held for good: a stop request is left for whoever gets to it, and the answer says that it is not certain.
+                if (Withdraw(inboxDir, id) == Withdrawal.Done) return NeverTaken(id);
                 if (++held > 3 && ReadResult(inboxDir, outboxDir, id).State == RequestState.Queued)
-                {
-                    CommandResult last = await StopAsync(inboxDir, Path.Combine(outboxDir, $"{id}.json"), id, grace, keep: true);
-                    return last.NotStarted ? new CommandResult { Id = id, ExitCode = 1, NotStarted = true, Error = Strings.NeverTaken(id) } : last;
-                }
+                    return await StopHeldAsync(inboxDir, outboxDir, id, grace, keep: true);
             }
             // Twice in a row: a request between two states is never taken for an interrupted one.
             unknown = state == RequestState.Unknown ? unknown + 1 : 0;

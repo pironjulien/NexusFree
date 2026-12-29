@@ -971,7 +971,24 @@ internal sealed partial class Dispatcher
 
         internal (byte[] Bytes, long Omitted) Snapshot()
         {
-            lock (_lock) return (_buffer.WrittenSpan.ToArray(), _omitted);
+            lock (_lock)
+            {
+                int kept = _omitted == 0 ? _buffer.WrittenCount : WholeCharacters(_buffer.WrittenSpan);
+                return (_buffer.WrittenSpan[..kept].ToArray(), _omitted + _buffer.WrittenCount - kept);
+            }
+        }
+
+        /// <summary>The length of <paramref name="cut"/> without the UTF-8 character the limit cut in two: its last line
+        /// would no longer be read as UTF-8. A line in UTF-16 (a NUL) or in a code page is left as it is.</summary>
+        private static int WholeCharacters(ReadOnlySpan<byte> cut)
+        {
+            ReadOnlySpan<byte> line = cut[(cut.LastIndexOf((byte)'\n') + 1)..];
+            for (int partial = 1; partial <= Math.Min(3, line.Length); partial++)
+            {
+                if (Rune.DecodeFromUtf8(line[^partial..], out _, out _) == OperationStatus.NeedMoreData)
+                    return System.Text.Unicode.Utf8.IsValid(line[..^partial]) && !line.Contains((byte)0) ? cut.Length - partial : cut.Length;
+            }
+            return cut.Length;
         }
     }
 }

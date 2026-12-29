@@ -298,6 +298,22 @@ public sealed class DispatcherTests : IDisposable
         Assert.Equal("short", output[errorAt..]);
     }
 
+    /// <summary>A limit inside a character made the last line unreadable as UTF-8: "Aé" cut after two bytes ended with a
+    /// stray sign. The answer is read back as its caller does.</summary>
+    [Theory]
+    [InlineData(2, "A", 6)]
+    [InlineData(3, "Aé", 4)]
+    [InlineData(5, "Aé", 4)]
+    [InlineData(6, "Aé✓", 1)]
+    public async Task Output_Cut_Inside_A_Character_Drops_It_Whole(int limit, string kept, int omitted)
+    {
+        var dispatcher = new Dispatcher(_spool, [], Dispatcher.FindPowerShell(), outputLimit: limit);
+        var (exitCode, output, _, _) = await dispatcher.RunCommandAsync("[Console]::Out.Write('Aé✓b')");
+        string id = Engine.NewRequestId();
+        dispatcher.WriteAnswer(id, true, exitCode, output, "", DateTimeOffset.Now, DateTimeOffset.Now);
+        Assert.Equal(kept + "\n" + Strings.OutputCut(omitted), Engine.ReadResult(Path.Combine(_spool, "inbox"), Path.Combine(_spool, "outbox"), id).Result!.Output);
+    }
+
     /// <summary>Errors and warnings come back as text: sent with -EncodedCommand, PowerShell wrote them to standard
     /// error as a "#&lt; CLIXML &lt;Objs…&gt;" block.</summary>
     [Fact]

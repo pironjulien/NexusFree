@@ -123,7 +123,7 @@ internal static class SystemSetup
     /// program be renamed, not replaced, so it is renamed aside, put back should the new one not take its place, and
     /// removed by a later run once nothing runs it.
     /// </summary>
-    internal static void Replace(string source, string target)
+    internal static void Replace(string source, string target, TimeSpan? limit = null)
     {
         string directory = Path.GetDirectoryName(target)!;
         string name = Path.GetFileName(target);
@@ -133,32 +133,33 @@ internal static class SystemSetup
         try
         {
             File.Copy(source, copy);
-            PutInPlace(copy, target, Path.Combine(directory, $"{name}.old-{mark}"));
+            PutInPlace(copy, target, Path.Combine(directory, $"{name}.old-{mark}"), limit ?? TimeSpan.FromSeconds(10));
         }
         finally { TryDelete(copy); }
     }
 
     /// <summary>Renames <paramref name="copy"/> to <paramref name="target"/>, the target renamed <paramref name="aside"/>
-    /// when it cannot be replaced. The first try is made at once: a running target refuses it for as long as it runs.
-    /// Afterwards the copy, which an antivirus may be reading, is waited for before the target moves: the program is not
-    /// missing meanwhile.</summary>
-    internal static void PutInPlace(string copy, string target, string aside)
+    /// when it cannot be replaced (it runs). Tried again for at most <paramref name="limit"/> while an antivirus reads one or
+    /// the other; the target is in place between two tries, so the program is not missing meanwhile.</summary>
+    internal static void PutInPlace(string copy, string target, string aside, TimeSpan limit) => Dispatcher.WhenFree(limit, () =>
     {
-        try { File.Move(copy, target, overwrite: true); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        try
         {
-            TimeSpan limit = TimeSpan.FromSeconds(10);
-            Dispatcher.WhenFree(limit, () => new FileStream(copy, FileMode.Open, FileAccess.Read, FileShare.None).Dispose());
-            bool replaced = File.Exists(target);
-            if (replaced) File.Move(target, aside);
-            try { Dispatcher.WhenFree(limit, () => File.Move(copy, target)); }
-            catch when (replaced)
-            {
-                File.Move(aside, target);
-                throw;
-            }
+            File.Move(copy, target, overwrite: true);
+            return;
         }
-    }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        // A copy being read could not be renamed: seen before the target moves.
+        new FileStream(copy, FileMode.Open, FileAccess.Read, FileShare.None).Dispose();
+        bool replaced = File.Exists(target);
+        if (replaced) File.Move(target, aside);
+        try { File.Move(copy, target); }
+        catch when (replaced)
+        {
+            Dispatcher.WhenFree(limit, () => File.Move(aside, target));
+            throw;
+        }
+    });
 
     /// <summary>
     /// The spool folder's protected ACL (nothing inherited from %ProgramData%, which lets every user create files):

@@ -9,11 +9,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A direct `free` call whose wait ran out before the SYSTEM task had taken its request (Codex, Antigravity, any app without
   background tasks): the request is taken back and the answer says that nothing ran, as background tasks already did. It
   could run later, a second time if it had been sent again. A command already running is still left to run.
+  A request that another program keeps open and that cannot be taken back is marked as stopped, and the answer says so.
 - A command that writes a huge output (a listing of a whole disk) gets its answer: the first 64 MB of standard output and
-  of standard error are kept, and a line says how much was left out. Its result was lost, and it was said to be interrupted.
+  of standard error are kept, never ending inside a character, and a line says how much was left out. Its result was lost,
+  and it was said to be interrupted.
 - Commands run at normal priority, as in an administrator terminal: the scheduled task gave them a below-normal processor
   priority and a low disk priority.
-- Installation and update: an antivirus reading the new program for a moment no longer makes them fail.
+- Installation and update: an antivirus reading the new program, or the installed one, for a moment no longer makes them fail,
+  and the installed program stays in place meanwhile.
 - Journal: a command such as `whoami.exe;hostname.exe`, or on several lines, is recorded as `whoami.exe`. Part of the
   command's text could be written there as the program's name.
 

@@ -214,7 +214,7 @@ public sealed class SetupTests : IDisposable
 
         // In use without being renamable: nothing is lost either.
         using (new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read))
-            Assert.ThrowsAny<IOException>(() => SystemSetup.Replace(source, target));
+            Assert.ThrowsAny<IOException>(() => SystemSetup.Replace(source, target, TimeSpan.FromMilliseconds(200)));
         Assert.Equal("old", File.ReadAllText(target));
 
         // Running, as a program is: renamed aside, the new one in place.
@@ -224,25 +224,87 @@ public sealed class SetupTests : IDisposable
         Assert.Empty(Directory.GetFiles(root, "*.new-*"));
     }
 
-    /// <summary>An antivirus reading the new file for a moment failed the installation, with "file not found" on a first one.</summary>
+    /// <summary>An antivirus reading the new file for a moment failed the installation, with "file not found" on a first one;
+    /// so did one reading the installed file.</summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_new_file_held_for_a_moment_still_takes_its_place(bool installedBefore)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task A_file_held_for_a_moment_does_not_stop_the_new_one(bool installedBefore, bool installedHeld)
+    {
+        (string copy, string target) = NewAndInstalled(installedBefore);
+        Task placed;
+        using (new FileStream(installedHeld ? target : copy, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            placed = PlaceUntilItWaits(copy, target);
+            Assert.False(placed.IsCompleted);
+            Assert.Equal(installedBefore, File.Exists(target)); // the program is never missing meanwhile
+        }
+        await placed;
+        Assert.Equal("new", File.ReadAllText(target));
+    }
+
+    /// <summary>An antivirus that opened the new file once the installed one was aside left no program for up to ten seconds.
+    /// Rights stand in for it: the new file can be read alone, not renamed.</summary>
+    [Fact]
+    public async Task The_installed_file_is_back_while_the_new_one_cannot_take_its_place()
+    {
+        (string copy, string target) = NewAndInstalled(true);
+        var me = WindowsIdentity.GetCurrent().User!;
+        var folder = new DirectoryInfo(root);
+        var file = new FileInfo(copy);
+        var noDelete = new FileSystemAccessRule(me, FileSystemRights.Delete, AccessControlType.Deny);
+        var noDeleteInside = new FileSystemAccessRule(me, FileSystemRights.DeleteSubdirectoriesAndFiles, AccessControlType.Deny);
+        FileSecurity fileRights = file.GetAccessControl(AccessControlSections.Access);
+        DirectorySecurity folderRights = folder.GetAccessControl(AccessControlSections.Access);
+        fileRights.AddAccessRule(noDelete);
+        folderRights.AddAccessRule(noDeleteInside);
+        Task placed;
+        try
+        {
+            file.SetAccessControl(fileRights);
+            folder.SetAccessControl(folderRights);
+            placed = PlaceUntilItWaits(copy, target);
+            Assert.False(placed.IsCompleted);
+            Assert.True(SpinWait.SpinUntil(() => File.Exists(target), TimeSpan.FromSeconds(3)));
+        }
+        finally
+        {
+            folderRights.RemoveAccessRuleSpecific(noDeleteInside);
+            folder.SetAccessControl(folderRights);
+            fileRights.RemoveAccessRuleSpecific(noDelete);
+            if (file.Exists) file.SetAccessControl(fileRights);
+        }
+        await placed;
+        Assert.Equal("new", File.ReadAllText(target));
+    }
+
+    private (string Copy, string Target) NewAndInstalled(bool installedBefore)
     {
         string copy = Path.Join(root, "NexusFree.exe.new-1");
         string target = Path.Join(root, "NexusFree.exe");
         File.WriteAllText(copy, "new");
         if (installedBefore) File.WriteAllText(target, "old");
-        Task placed;
-        using (new FileStream(copy, FileMode.Open, FileAccess.Read, FileShare.Read))
+        return (copy, target);
+    }
+
+    /// <summary>Starts putting the new file in place, and returns once a try has failed and the next one is waited for (or all
+    /// is over).</summary>
+    private static Task PlaceUntilItWaits(string copy, string target)
+    {
+        var placed = new TaskCompletionSource();
+        var thread = new Thread(() =>
         {
-            placed = Task.Run(() => SystemSetup.PutInPlace(copy, target, target + ".old-1"), TestContext.Current.CancellationToken);
-            await Task.WhenAny(placed, Task.Delay(500, TestContext.Current.CancellationToken));
-            Assert.Equal(installedBefore, File.Exists(target)); // the program is never missing while the new file is waited for
-        }
-        await placed;
-        Assert.Equal("new", File.ReadAllText(target));
+            try
+            {
+                SystemSetup.PutInPlace(copy, target, target + ".old-1", TimeSpan.FromSeconds(30));
+                placed.SetResult();
+            }
+            catch (Exception ex) { placed.SetException(ex); }
+        }) { IsBackground = true };
+        thread.Start();
+        Assert.True(SpinWait.SpinUntil(() => placed.Task.IsCompleted || thread.ThreadState.HasFlag(System.Threading.ThreadState.WaitSleepJoin), TimeSpan.FromSeconds(20)));
+        return placed.Task;
     }
 
     private string Junction(string name, string target)
