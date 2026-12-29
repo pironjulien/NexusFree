@@ -314,6 +314,16 @@ public sealed class DispatcherTests : IDisposable
         Assert.Equal(kept + "\n" + Strings.OutputCut(omitted), Engine.ReadResult(Path.Combine(_spool, "inbox"), Path.Combine(_spool, "outbox"), id).Result!.Output);
     }
 
+    /// <summary>"é" in the ANSI code page, last before the limit, was taken for the start of a UTF-8 character and dropped.</summary>
+    [Fact]
+    public async Task Output_Cut_After_A_Code_Page_Character_Keeps_It()
+    {
+        var dispatcher = new Dispatcher(_spool, [], Dispatcher.FindPowerShell(), outputLimit: 2);
+        var (_, output, _, _) = await dispatcher.RunCommandAsync("[byte[]]$b = 0x41, 0xE9, 0x62; $o = [Console]::OpenStandardOutput(); $o.Write($b, 0, 3); $o.Flush()");
+        Assert.EndsWith("\n" + Strings.OutputCut(1), output, StringComparison.Ordinal);
+        Assert.Equal(2, output.IndexOf('\n', StringComparison.Ordinal));
+    }
+
     /// <summary>Errors and warnings come back as text: sent with -EncodedCommand, PowerShell wrote them to standard
     /// error as a "#&lt; CLIXML &lt;Objs…&gt;" block.</summary>
     [Fact]

@@ -33,6 +33,9 @@ public sealed class CommandResult
     /// <summary>A stop was asked and its end could not be confirmed: the command may still be running.</summary>
     internal bool StopUncertain { get; init; }
 
+    /// <summary>Nothing took the request in time and it could not be taken back: it may still run, and was not stopped.</summary>
+    internal bool NotTakenBack { get; init; }
+
     /// <summary>No answer came within the wait: the command may still be running.</summary>
     internal bool WaitTimedOut { get; init; }
 
@@ -176,7 +179,7 @@ public sealed class Engine
     /// <summary>After a stop request, how long the dispatcher's answer (the command's end) is waited for.</summary>
     internal static readonly TimeSpan StopGrace = TimeSpan.FromSeconds(15);
 
-    /// <summary>After the task did not start, how long the request is tried to be taken back before it is stopped: longer than
+    /// <summary>After the task did not start, how long the request is tried to be taken back: longer than
     /// another call's dispatcher tries to take it (<see cref="Dispatcher.TakeLimit"/>).</summary>
     internal static readonly TimeSpan WithdrawLimit = TimeSpan.FromSeconds(5);
 
@@ -211,7 +214,7 @@ public sealed class Engine
 
     /// <summary>Runs <paramref name="command"/> and waits <paramref name="timeout"/> for its answer. A request that nothing took
     /// by then, nor within <paramref name="startLimit"/>, is taken back as in <see cref="FollowAsync"/>: tried for
-    /// <paramref name="withdrawLimit"/>, then left a stop request when something still holds it.</summary>
+    /// <paramref name="withdrawLimit"/>, then left as it is, and said so, when something still holds it.</summary>
     internal static async Task<CommandResult> ExecuteOrTakeBackAsync(string inboxDir, string outboxDir, Action startTask, string command, string id, TimeSpan timeout, TimeSpan startLimit, bool asUser, CancellationToken stop, TimeSpan? withdrawLimit = null)
     {
         TimeSpan limit = withdrawLimit ?? WithdrawLimit;
@@ -224,26 +227,29 @@ public sealed class Engine
             {
                 Withdrawal request = await WithdrawAsync(inboxDir, id, limit);
                 if (request == Withdrawal.Done) return NeverTaken(id);
-                if (request == Withdrawal.Held) return await StopHeldAsync(inboxDir, outboxDir, id, limit, keep: false);
-                break; // a dispatcher has just taken it
+                if (request == Withdrawal.Held) result = NotTakenBack(id);
+                break; // otherwise a dispatcher has just taken it
             }
             CommandResult late = await WaitOrStopAsync(inboxDir, outboxDir, id, TimeSpan.FromMilliseconds(250), StopGrace, CancellationToken.None, stop);
             if (!late.WaitTimedOut) return late;
         }
-        // Answered since the last wait: that answer is given.
-        CommandResult last = await WaitOrStopAsync(inboxDir, outboxDir, id, TimeSpan.Zero, StopGrace, CancellationToken.None, stop);
-        return last.WaitTimedOut ? result : last;
+        return await LastLookAsync(inboxDir, outboxDir, id, StopGrace, keep: false, result, stop);
+    }
+
+    /// <summary>The answer that came, or the stop that was asked, since the last wait; <paramref name="otherwise"/> when neither
+    /// did.</summary>
+    private static async Task<CommandResult> LastLookAsync(string inboxDir, string outboxDir, string id, TimeSpan grace, bool keep, CommandResult otherwise, CancellationToken stop)
+    {
+        CommandResult last = await WaitOrStopAsync(inboxDir, outboxDir, id, TimeSpan.Zero, grace, CancellationToken.None, stop, keep);
+        return last.WaitTimedOut ? otherwise : last;
     }
 
     private static CommandResult NeverTaken(string id) => new() { Id = id, ExitCode = 1, NotStarted = true, Error = Strings.NeverTaken(id) };
 
-    /// <summary>A request that nothing took and that something holds for good: a stop request is left for whoever gets to it,
-    /// and the answer says that it is not certain.</summary>
-    private static async Task<CommandResult> StopHeldAsync(string inboxDir, string outboxDir, string id, TimeSpan grace, bool keep)
-    {
-        CommandResult last = await StopAsync(inboxDir, Path.Combine(outboxDir, $"{id}.json"), id, grace, keep);
-        return last.NotStarted ? NeverTaken(id) : last;
-    }
+    /// <summary>A request that nothing took and that something holds. No stop request is left: a dispatcher can take it at any
+    /// moment, and only its caller may stop a command that runs.</summary>
+    private static CommandResult NotTakenBack(string id, string? cause = null) =>
+        new() { Id = id, ExitCode = 124, NotTakenBack = true, Error = (cause is null ? "" : cause + "\n") + Strings.NotTakenBack(id) };
 
     /// <summary>Runs <paramref name="command"/> and waits for its end however long it takes (<see cref="Dispatcher.CommandLimit"/>
     /// at most): for a background task, whose caller is not held by the wait. The answer stays in the outbox, for
@@ -279,7 +285,7 @@ public sealed class Engine
                 // Not taken back: a dispatcher has just taken it, or something holds it for a moment. It is followed on.
                 if (Withdraw(inboxDir, id) == Withdrawal.Done) return NeverTaken(id);
                 if (++held > 3 && ReadResult(inboxDir, outboxDir, id).State == RequestState.Queued)
-                    return await StopHeldAsync(inboxDir, outboxDir, id, grace, keep: true);
+                    return await LastLookAsync(inboxDir, outboxDir, id, grace, keep: true, NotTakenBack(id), stop);
             }
             // Twice in a row: a request between two states is never taken for an interrupted one.
             unknown = state == RequestState.Unknown ? unknown + 1 : 0;
@@ -335,17 +341,10 @@ public sealed class Engine
         catch (Exception ex) when (ex is COMException or UnauthorizedAccessException or InvalidOperationException or InvalidCastException or FileNotFoundException)
         {
             string cause = Strings.TriggerFailed(TaskName, ex.Message);
-            var notStarted = new CommandResult { Id = id, Success = false, ExitCode = 1, NotStarted = true, Error = cause };
             Withdrawal request = await WithdrawAsync(inboxDir, id, WithdrawLimit);
-            if (request == Withdrawal.Done) return notStarted;
-            if (request == Withdrawal.Held)
-            {
-                // Neither taken back nor taken by a dispatcher: a later one would run it, unless it finds a stop request.
-                CommandResult stopped = await StopAsync(inboxDir, Path.Combine(outboxDir, $"{id}.json"), id, grace, keep);
-                if (stopped.NotStarted) return notStarted;
-                if (!stopped.Stopped && stopped.Finished.Length > 0) return stopped; // it ended by itself first
-                return new CommandResult { Id = id, Success = false, ExitCode = stopped.ExitCode, Stopped = stopped.Stopped, StopUncertain = stopped.StopUncertain, Output = stopped.Output, ErrorOutputAt = stopped.ErrorOutputAt, Started = stopped.Started, Finished = stopped.Finished, Error = cause + "\n" + stopped.Error };
-            }
+            if (request == Withdrawal.Done) return new CommandResult { Id = id, Success = false, ExitCode = 1, NotStarted = true, Error = cause };
+            // Neither taken back nor taken by a dispatcher: a later one can run it.
+            if (request == Withdrawal.Held) return await LastLookAsync(inboxDir, outboxDir, id, grace, keep, NotTakenBack(id, cause), stop);
             // Gone: another call's dispatcher took it and runs it. Its answer is waited for.
         }
 
@@ -435,6 +434,10 @@ public sealed class Engine
             await Task.Delay(25);
         }
     }
+
+    /// <summary>Takes request <paramref name="id"/> back when nothing took it; false when it runs, ran or may still run. Never
+    /// stops a command.</summary>
+    internal static async Task<bool> TakeBackAsync(string inboxDir, string id, TimeSpan limit) => await WithdrawAsync(inboxDir, id, limit) == Withdrawal.Done;
 
     /// <summary>Removes the answer to <paramref name="id"/>, kept for later and given to its caller after all.</summary>
     internal static void Forget(string id)

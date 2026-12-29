@@ -58,6 +58,10 @@ internal static class Strings
         $"The SYSTEM task did not take request {id}: it was taken back, nothing ran and nothing will. free_status says what the task does; the command can be sent again.",
         $"La tâche SYSTEM n'a pas pris la requête {id} : elle a été retirée, rien n'a été exécuté et rien ne le sera. free_status dit où en est la tâche ; la commande peut être renvoyée.");
 
+    internal static string NotTakenBack(string id) => T(
+        $"The SYSTEM task did not take request {id} in time, and it could not be taken back (another program holds its file): its outcome is unknown, and the command may still run. Nothing was stopped: follow it with free_result and this id before sending the command again.",
+        $"La tâche SYSTEM n'a pas pris la requête {id} à temps, et elle n'a pas pu être retirée (un autre programme tient son fichier) : son issue est inconnue, et la commande peut encore s'exécuter. Rien n'a été arrêté : la suivre avec free_result et cet identifiant avant de renvoyer la commande.");
+
     internal static string UnknownRequest(string id) => T(
         $"No result and no running command for request {id}: unknown id, a result older than 24 hours (removed), or a SYSTEM task interrupted before it answered.",
         $"Ni résultat ni commande en cours pour la requête {id} : identifiant inconnu, résultat de plus de 24 heures (supprimé), ou tâche SYSTEM interrompue avant de répondre.");

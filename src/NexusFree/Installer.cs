@@ -163,11 +163,9 @@ internal static partial class Installer
         await lost.CancelAsync();
         await watch;
         if (result.NotStarted) return new CommandResult { Id = id, ExitCode = Broken };
-        if (result.WaitTimedOut && Engine.ReadResult(id).State == RequestState.Queued)
-        {
-            Engine.RequestStop(id); // withdrawn: it must not run after the setup that replaces it
-            return new CommandResult { Id = id, ExitCode = Broken };
-        }
+        // Taken back: it must not run after the setup that replaces it. Otherwise it may be running: it is left to run, and no
+        // other setup is started beside it.
+        if (result.WaitTimedOut && await Engine.TakeBackAsync(Engine.InboxDir, id, Engine.WithdrawLimit)) return new CommandResult { Id = id, ExitCode = Broken };
         return result.ExitCode == Engine.CancelledExitCode ? new CommandResult { Id = id, ExitCode = Lost } : result;
     }
 

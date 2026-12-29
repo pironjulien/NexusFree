@@ -541,20 +541,57 @@ public sealed class StopAndResultTests : IDisposable
         Assert.Empty(Directory.GetFiles(Inbox));
     }
 
-    /// <summary>Held for longer than it is tried to be taken back, the request of a direct call was left as it was: the next
-    /// dispatcher ran it.</summary>
+    /// <summary>A stop request was left for a request that could not be taken back: a dispatcher taking it at that moment had
+    /// its command ended, by a mere wait that ran out. It is left alone, said as unknown, and its result is read by its id.</summary>
+    [Theory]
+    [InlineData("direct call")]
+    [InlineData("background task")]
+    [InlineData("task not started")]
+    public async Task A_Request_That_Cannot_Be_Taken_Back_Is_Never_Stopped(string way)
+    {
+        string id = Engine.NewRequestId();
+        TimeSpan limit = TimeSpan.FromMilliseconds(300), wait = TimeSpan.FromMilliseconds(100);
+        FileStream? scanner = null;
+        void Hold() => scanner = HoldTheRequest(FileShare.Read);
+        void Fail() { Hold(); throw new InvalidOperationException("the task did not start"); }
+        try
+        {
+            CommandResult result;
+            if (way == "background task")
+            {
+                Request(id, LeavesATrace);
+                Hold();
+                result = await Engine.FollowAsync(Inbox, Outbox, id, wait, TimeSpan.Zero, limit, CancellationToken.None);
+            }
+            else result = await Engine.ExecuteOrTakeBackAsync(Inbox, Outbox, way == "direct call" ? Hold : Fail, LeavesATrace, id, wait, limit, asUser: false, CancellationToken.None, limit);
+
+            Assert.Equal((true, false, false, false), (result.NotTakenBack, result.NotStarted, result.Stopped, result.Success));
+            Assert.EndsWith(Strings.NotTakenBack(id), result.Error, StringComparison.Ordinal);
+            Assert.Equal(way == "task not started", result.Error.Contains("the task did not start", StringComparison.Ordinal));
+            Assert.False(await Engine.TakeBackAsync(Inbox, id, wait)); // what the installer does
+            Assert.Empty(Directory.GetFiles(Inbox, "*" + Engine.CancelExtension));
+
+            await scanner!.DisposeAsync();
+            await RunALaterDispatcherAsync();
+            Assert.True(File.Exists(Ran));
+            Assert.True(Engine.ReadResult(Inbox, Outbox, id).Result!.Success);
+        }
+        finally { scanner?.Dispose(); }
+    }
+
+    /// <summary>The caller's own stop still ends a request that cannot be taken back.</summary>
     [Fact]
-    public async Task A_Direct_Call_That_Cannot_Be_Taken_Back_Never_Runs_Later()
+    public async Task A_Held_Request_Its_Caller_Stops_Never_Runs()
     {
         FileStream? scanner = null;
         try
         {
             string id = Engine.NewRequestId();
-            var limit = TimeSpan.FromMilliseconds(300);
-            var result = await Engine.ExecuteOrTakeBackAsync(Inbox, Outbox, () => scanner = HoldTheRequest(FileShare.Read), LeavesATrace, id, TimeSpan.FromMilliseconds(100), limit, asUser: false, Token, limit);
-            Assert.Equal((false, true, Strings.StopUnconfirmed(id, 0.3)), (result.NotStarted, result.StopUncertain, result.Error));
-            await scanner!.DisposeAsync();
-            await RunALaterDispatcherAsync();
+            using var stop = new CancellationTokenSource();
+            void Start() { scanner = HoldTheRequest(Scanner); stop.Cancel(); throw new InvalidOperationException("the task did not start"); }
+            CommandResult result = await Engine.ExecuteAsync(Inbox, Outbox, Start, LeavesATrace, id, TimeSpan.FromSeconds(30), asUser: false, keep: false, Token, stop.Token, TimeSpan.FromMilliseconds(300));
+            Assert.True(result.StopUncertain);
+            await RunALaterDispatcherAsync(); // this hold lets the request be moved
             Assert.False(File.Exists(Ran));
             Assert.True(Engine.ReadResult(Inbox, Outbox, id).Result!.Stopped);
         }
@@ -613,8 +650,8 @@ public sealed class StopAndResultTests : IDisposable
     private string Ran => Path.Combine(_spool, "ran.txt");
     private string LeavesATrace => $"Add-Content -LiteralPath '{Ran}' -Value x";
 
-    private Task<CommandResult> Execute(Action start, CancellationToken stop, TimeSpan? stopGrace = null) =>
-        Engine.ExecuteAsync(Inbox, Outbox, start, LeavesATrace, Engine.NewRequestId(), TimeSpan.FromSeconds(30), asUser: false, keep: false, Token, stop, stopGrace);
+    private Task<CommandResult> Execute(Action start, CancellationToken stop) =>
+        Engine.ExecuteAsync(Inbox, Outbox, start, LeavesATrace, Engine.NewRequestId(), TimeSpan.FromSeconds(30), asUser: false, keep: false, Token, stop);
 
     /// <summary>The request a call has just left in the inbox, opened by someone else.</summary>
     private FileStream HoldTheRequest(FileShare share) =>
@@ -645,32 +682,6 @@ public sealed class StopAndResultTests : IDisposable
         Assert.Empty(Directory.GetFiles(Inbox));
         await RunALaterDispatcherAsync();
         Assert.False(File.Exists(Ran));
-    }
-
-    /// <summary>Held for longer than the request is tried to be taken back: nothing is claimed, and a stop request keeps the
-    /// command from running.</summary>
-    [Fact]
-    public async Task A_Request_That_Cannot_Be_Taken_Back_Is_Stopped_And_Not_Said_Not_To_Have_Run()
-    {
-        FileStream? scanner = null;
-        try
-        {
-            var result = await Execute(() =>
-            {
-                scanner = HoldTheRequest(Scanner);
-                throw new InvalidOperationException("the task did not start");
-            }, CancellationToken.None, TimeSpan.FromSeconds(1));
-            Assert.False(result.NotStarted);
-            Assert.False(result.Success);
-            Assert.False(result.Stopped);
-            Assert.Contains("the task did not start", result.Error, StringComparison.Ordinal);
-            Assert.Contains(Strings.StopUnconfirmed(result.Id, 1), result.Error, StringComparison.Ordinal);
-            Assert.True(File.Exists(Path.Combine(Inbox, result.Id + Engine.CancelExtension)));
-            await RunALaterDispatcherAsync(); // this hold lets the request be moved
-            Assert.False(File.Exists(Ran));
-            Assert.True(Engine.ReadResult(Inbox, Outbox, result.Id).Result!.Stopped);
-        }
-        finally { scanner?.Dispose(); }
     }
 
     /// <summary>The start fails while another call's dispatcher is taking the request, still visible in the inbox: either one

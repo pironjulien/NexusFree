@@ -92,7 +92,7 @@ internal static class StatelessMcp
         public JsonObject? Result { get; set; }
         public JsonObject? Failure { get; set; }
         public string? Message { get; set; }
-        /// <summary>Its stop was asked and not confirmed: the spool, not this entry, says where its command is.</summary>
+        /// <summary>Its stop was not confirmed, or its request could not be taken back: the spool, not this entry, says where its command is.</summary>
         public bool Uncertain { get; set; }
         public required CancellationTokenSource Stop { get; init; }
         public readonly object Gate = new();

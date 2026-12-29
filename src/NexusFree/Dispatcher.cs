@@ -941,6 +941,7 @@ internal sealed partial class Dispatcher
         private readonly Lock _lock = new();
         private readonly int _limit;
         private long _omitted;
+        private byte _next; // the first byte left out
 
         internal OutputSink(Stream source, int limit)
         {
@@ -962,6 +963,7 @@ internal sealed partial class Dispatcher
                     {
                         int kept = Math.Min(read, _limit - _buffer.WrittenCount);
                         _buffer.Write(chunk.AsSpan(0, kept));
+                        if (_omitted == 0 && kept < read) _next = chunk[kept];
                         _omitted += read - kept;
                     }
                 }
@@ -973,13 +975,14 @@ internal sealed partial class Dispatcher
         {
             lock (_lock)
             {
-                int kept = _omitted == 0 ? _buffer.WrittenCount : WholeCharacters(_buffer.WrittenSpan);
+                int kept = _omitted == 0 || (_next & 0xC0) != 0x80 ? _buffer.WrittenCount : WholeCharacters(_buffer.WrittenSpan);
                 return (_buffer.WrittenSpan[..kept].ToArray(), _omitted + _buffer.WrittenCount - kept);
             }
         }
 
         /// <summary>The length of <paramref name="cut"/> without the UTF-8 character the limit cut in two: its last line
-        /// would no longer be read as UTF-8. A line in UTF-16 (a NUL) or in a code page is left as it is.</summary>
+        /// would no longer be read as UTF-8. Only when the first byte left out continues one ("é" in a code page is a whole
+        /// character that looks like the start of one). A line in UTF-16 (a NUL) or in a code page is left as it is.</summary>
         private static int WholeCharacters(ReadOnlySpan<byte> cut)
         {
             ReadOnlySpan<byte> line = cut[(cut.LastIndexOf((byte)'\n') + 1)..];

@@ -9,10 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A direct `free` call whose wait ran out before the SYSTEM task had taken its request (Codex, Antigravity, any app without
   background tasks): the request is taken back and the answer says that nothing ran, as background tasks already did. It
   could run later, a second time if it had been sent again. A command already running is still left to run.
-  A request that another program keeps open and that cannot be taken back is marked as stopped, and the answer says so.
+- A request that nothing took in time and that cannot be taken back, because another program holds its file, is no longer
+  marked as stopped: a command starting at that moment could be ended although nobody had asked for it. The answer says
+  that the outcome is unknown, that the command may still run, and gives the id to follow with `free_result`. The same
+  goes for a task that could not be started, and for an installation sent through NexusFree.
 - A command that writes a huge output (a listing of a whole disk) gets its answer: the first 64 MB of standard output and
-  of standard error are kept, never ending inside a character, and a line says how much was left out. Its result was lost,
-  and it was said to be interrupted.
+  of standard error are kept, and a line says how much was left out. A character of ordinary UTF-8 text cut by that limit
+  is left out whole. The result was lost, and the command was said to be interrupted.
 - Commands run at normal priority, as in an administrator terminal: the scheduled task gave them a below-normal processor
   priority and a low disk priority.
 - Installation and update: an antivirus reading the new program, or the installed one, for a moment no longer makes them fail,

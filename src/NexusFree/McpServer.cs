@@ -145,7 +145,7 @@ public sealed class McpServer
     /// running, and its outcome is journaled when <c>free_result</c> reads it (same <c>appel</c>, the request id).</summary>
     internal static void JournalFree(string command, CommandResult res, double ms, bool asUser = false)
     {
-        if (res.WaitTimedOut) Journal.Write(CurrentAgent, "free", command, res.Id, false, res.ExitCode, ms, TimedOutCause, Journal.Unknown, asUser);
+        if (res.WaitTimedOut || res.NotTakenBack) Journal.Write(CurrentAgent, "free", command, res.Id, false, res.ExitCode, ms, TimedOutCause, Journal.Unknown, asUser);
         else Journal.Write(CurrentAgent, "free", command, res.Id, res.Success, res.ExitCode, ms, res.Error, asUser: asUser);
     }
 
@@ -300,7 +300,7 @@ public sealed class McpServer
                     var res = taskId is not null ? await Engine.ExecuteToEndAsync(command, taskId, asUser, ct) : await Engine.ExecuteAsync(command, timeout, asUser, ct);
                     sw.Stop();
                     isError = !res.Success;
-                    stop = res.Stopped ? StopConfirmed : res.StopUncertain ? StopUnconfirmed : null;
+                    stop = res.Stopped ? StopConfirmed : res.StopUncertain || res.NotTakenBack ? StopUnconfirmed : null;
                     resultText = FormatResult(res);
 
                     JournalFree(command, res, sw.Elapsed.TotalMilliseconds, asUser);
