@@ -58,7 +58,8 @@ after a single elevation at install time.
   and this mode is not available under Administrator Protection), and returns its exit code and
   output, standard error apart. The exit code is that of the last statement, a program's own code kept (an installer's 3010 stays 3010),
   and a command that ends with 0 after writing to standard error says so. Cancelling the call stops the command and the processes it started; a wait that times
-  out leaves it running, 24 hours at most. In an app with MCP background tasks (Claude Code), a command that ends within
+  out leaves it running, 24 hours at most. The wait ends before the AI app's own limit on a tool call (3 minutes in
+  Antigravity), which would stop the command. In an app with MCP background tasks (Claude Code), a command that ends within
   10 seconds is answered directly; a longer one goes on as a task that ends with the command.
 - `free_result(id)`: after a wait that timed out, the result of that request by its id (kept 24 hours), or its state
   while it still runs. Runs nothing.

@@ -26,7 +26,7 @@ internal static class Strings
         "Default false: runs as SYSTEM. true: runs elevated as the signed-in user, without any window, for what belongs to the user's account: winget, HKCU, the user profile and its files.";
 
     internal static string TimeoutDescription =>
-        "Longest wait in seconds (default: 600). When it runs out the command keeps running (24 hours at most): free_result reads its result later. Not used when the call goes on as a background task: the task ends with the command. An app that gives up on the call first stops the command.";
+        "Longest wait in seconds (default: 600). When it runs out the command keeps running (24 hours at most): free_result reads its result later. Not used when the call goes on as a background task: the task ends with the command. The wait ends earlier where the app allows less (under 3 minutes in Antigravity). Another app that gives up on the call first stops the command.";
 
     internal static string ResultDescription =>
         "Reads by its id the result of a free request whose wait timed out: the exit code and output once the command has ended (kept 24 hours), otherwise its state (still running, waiting, unknown). Runs nothing.";

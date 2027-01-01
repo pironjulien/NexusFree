@@ -12,7 +12,7 @@ namespace NexusFree;
 public sealed class McpServer
 {
     public const string ServerName = "nexus-free";
-    public const string ServerVersion = "1.7.11";
+    public const string ServerVersion = "1.7.12";
     public static string? ConfiguredAgent { get; set; }
     public static string CurrentAgent { get; set; } = Journal.UnknownAgent;
     private static readonly HashSet<string> Protocols = ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -178,6 +178,20 @@ public sealed class McpServer
     /// (three out of four on a real PC) is answered at once, with no task to come back to.</summary>
     internal static TimeSpan DirectAnswer = TimeSpan.FromSeconds(10);
 
+    /// <summary>What a <c>free</c> call that is waited for runs (replaced in tests).</summary>
+    internal static Func<string, int, bool, CancellationToken, Task<CommandResult>> DirectCall = Engine.ExecuteAsync;
+
+    /// <summary>The longest wait (s) of a direct call: an AI app that reaches its own limit cancels the call, which would stop
+    /// the command. The wait ends 15 s before (taking back a request nothing took needs some of them), and the answer names
+    /// <c>free_result</c>.</summary>
+    internal static int LongestWait(string agent) => agent switch
+    {
+        "antigravity" => 180 - 15, // 3 minutes per tool call (antigravity.google/docs/mcp)
+        "claude" => 1800 - 15, // 30 minutes without an answer from a stdio server (code.claude.com/docs/en/mcp)
+        "codex" => 3600 - 15, // tool_timeout_sec in plugin/.codex-mcp.json
+        _ => int.MaxValue, // not known
+    };
+
     /// <summary>One request, of either era: a request naming MCP 2026-07-28 in its _meta is answered statelessly
     /// (StatelessMcp), the others as before.</summary>
     public static async Task<JsonObject?> HandleRequestAsync(JsonObject req, CancellationToken ct)
@@ -297,7 +311,7 @@ public sealed class McpServer
 
                     bool asUser = args["as_user"]?.GetValue<bool>() ?? false;
 
-                    var res = taskId is not null ? await Engine.ExecuteToEndAsync(command, taskId, asUser, ct) : await Engine.ExecuteAsync(command, timeout, asUser, ct);
+                    var res = taskId is not null ? await Engine.ExecuteToEndAsync(command, taskId, asUser, ct) : await DirectCall(command, Math.Min(timeout, LongestWait(CurrentAgent)), asUser, ct);
                     sw.Stop();
                     isError = !res.Success;
                     stop = res.Stopped ? StopConfirmed : res.StopUncertain || res.NotTakenBack ? StopUnconfirmed : null;

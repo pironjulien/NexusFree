@@ -396,6 +396,102 @@ public sealed class StopAndResultTests : IDisposable
         Assert.DoesNotContain("\"id\":1", written, StringComparison.Ordinal); // a cancelled request is not answered
     }
 
+    /// <summary>Antigravity cancels a tool call after 180 s, which stopped the command: the wait ends before, whatever wait was
+    /// asked for, and the command goes on. A cancel sent before that still stops it.</summary>
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(3600, false)]
+    [InlineData(null, true)]
+    public async Task An_App_Giving_Up_At_Its_Own_Limit_Never_Stops_The_Command(int? asked, bool cancelledByUser)
+    {
+        const int AppLimit = 180;
+        var original = McpServer.DirectCall;
+        string previous = McpServer.CurrentAgent;
+        string id = Engine.NewRequestId(), gate = Path.Combine(_spool, "gate.txt");
+        string file = Path.Combine(Inbox, id + ".json");
+        var run = new TaskCompletionSource<Task<int>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var input = new LineFeed();
+        var text = new StringWriter();
+        var output = TextWriter.Synchronized(text);
+        string Written() { lock (output) return text.ToString(); }
+        // The real call on the test's spool. A wait that would outlast the app lasts until its cancel.
+        McpServer.DirectCall = (command, seconds, asUser, stop) => Engine.ExecuteOrTakeBackAsync(Inbox, Outbox,
+            () => run.SetResult(DispatcherFor(file).RunAsync()), command, id,
+            seconds < AppLimit && !cancelledByUser ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(120), Engine.StartLimit, asUser, stop);
+        try
+        {
+            Task server = McpServer.RunAsync(input, output, McpServer.HandleRequestAsync, Token);
+            input.Send("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"antigravity-client"}}}""");
+            for (int i = 0; i < 100 && !Written().Contains("serverInfo", StringComparison.Ordinal); i++) await Task.Delay(50, Token);
+            var arguments = new JsonObject { ["command"] = $"while (-not (Test-Path -LiteralPath '{gate}')) {{ Start-Sleep -Milliseconds 100 }}; 'the end'" };
+            if (asked is { } wait) arguments["timeout_seconds"] = wait;
+            input.Send(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 2, ["method"] = "tools/call", ["params"] = new JsonObject { ["name"] = "free", ["arguments"] = arguments } }.ToJsonString());
+
+            Task<int> dispatcher = await run.Task.WaitAsync(TimeSpan.FromSeconds(10), Token);
+            for (int i = 0; i < 100 && Engine.ReadResult(Inbox, Outbox, id).State != RequestState.Running; i++) await Task.Delay(50, Token);
+            bool Answered() => Written().Contains("\"id\":2", StringComparison.Ordinal);
+            for (int i = 0; i < 100 && !cancelledByUser && !Answered(); i++) await Task.Delay(50, Token);
+            if (!Answered()) input.Send("""{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}""");
+
+            if (cancelledByUser)
+            {
+                Assert.Equal(0, await dispatcher.WaitAsync(TimeSpan.FromSeconds(30), Token)); // ended, its gate never opened
+                Assert.False(Answered());
+                Assert.Contains($"Request {id} stopped at its caller's request", File.ReadAllText(Path.Combine(_spool, "logs", "elevation.log")), StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.True(Answered(), "The app gave up on the call before it was answered.");
+                Assert.Contains("free_result", Written().Split('\n')[1], StringComparison.Ordinal);
+                Assert.Equal(RequestState.Running, Engine.ReadResult(Inbox, Outbox, id).State);
+                File.WriteAllText(gate, "go");
+                Assert.Equal(0, await dispatcher.WaitAsync(TimeSpan.FromSeconds(30), Token));
+                Assert.Contains("the end", Engine.ReadResult(Inbox, Outbox, id).Result!.Output, StringComparison.Ordinal);
+            }
+            input.Close();
+            await server.WaitAsync(TimeSpan.FromSeconds(10), Token);
+        }
+        finally
+        {
+            File.WriteAllText(gate, "go");
+            // Ended before its spool is deleted, even when the test fails: a command without its gate would never end.
+            if (run.Task.IsCompletedSuccessfully) await (await run.Task).WaitAsync(TimeSpan.FromSeconds(30), CancellationToken.None);
+            McpServer.DirectCall = original;
+            McpServer.CurrentAgent = previous;
+        }
+    }
+
+    /// <summary>The wait passed on for the default (600 s), a short and a very long <c>timeout_seconds</c>: only an app's own
+    /// limit shortens it.</summary>
+    [Theory]
+    [InlineData("antigravity", 165, 20, 165)]
+    [InlineData("claude-code", 600, 20, 1785)]
+    [InlineData("codex-mcp-client", 600, 20, 3585)]
+    [InlineData("another app", 600, 20, 7200)]
+    public async Task The_Wait_Is_Shortened_Only_By_The_Apps_Own_Limit(string client, int byDefault, int shortWait, int longWait)
+    {
+        var original = McpServer.DirectCall;
+        string previous = McpServer.CurrentAgent;
+        var waits = new List<int>();
+        McpServer.DirectCall = (_, seconds, _, _) => { waits.Add(seconds); return Task.FromResult(new CommandResult { Id = Engine.NewRequestId(), Success = true }); };
+        try
+        {
+            await McpServer.HandleRequestAsync(new JsonObject { ["id"] = 1, ["method"] = "initialize", ["params"] = new JsonObject { ["clientInfo"] = new JsonObject { ["name"] = client } } }, Token);
+            foreach (int? asked in new int?[] { null, 20, 7200 })
+            {
+                var arguments = new JsonObject { ["command"] = "whoami" };
+                if (asked is { } wait) arguments["timeout_seconds"] = wait;
+                await McpServer.HandleRequestAsync(new JsonObject { ["id"] = 2, ["method"] = "tools/call", ["params"] = new JsonObject { ["name"] = "free", ["arguments"] = arguments } }, Token);
+            }
+        }
+        finally
+        {
+            McpServer.DirectCall = original;
+            McpServer.CurrentAgent = previous;
+        }
+        Assert.Equal([byDefault, shortWait, longWait], waits);
+    }
+
     /// <summary>A background task ended as failed at the wait's limit while its command was still running. It now follows
     /// the command to its end, and gives up only on a request nobody holds or takes.</summary>
     [Fact]

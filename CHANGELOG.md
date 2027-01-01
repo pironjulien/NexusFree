@@ -5,6 +5,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.12] - 2027-01-01
+
+### Fixed
+- Antigravity: a command that lasts more than 3 minutes is no longer stopped halfway. Antigravity gives up on a tool call
+  after 3 minutes, which stopped the command. `free` now answers shortly before, and the command goes on: its result is read
+  with `free_result`. A longer `timeout_seconds` is shortened too, as it is in Claude Code and Codex when it exceeds their own
+  limits (30 minutes, one hour). Cancelling a call still stops its command.
+
 ## [1.7.11] - 2026-12-29
 
 ### Fixed
@@ -533,7 +541,8 @@ runs the command as `SYSTEM`.
 - Multi-agent plugins for Google Antigravity, Claude Code, and OpenAI Codex.
 - Offline unit and protocol test suite (`tests/NexusFree.Tests`).
 
-[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.11...HEAD
+[Unreleased]: https://github.com/pironjulien/NexusFree/compare/v1.7.12...HEAD
+[1.7.12]: https://github.com/pironjulien/NexusFree/compare/v1.7.11...v1.7.12
 [1.7.11]: https://github.com/pironjulien/NexusFree/compare/v1.7.10...v1.7.11
 [1.7.10]: https://github.com/pironjulien/NexusFree/compare/v1.7.9...v1.7.10
 [1.7.9]: https://github.com/pironjulien/NexusFree/compare/v1.7.8...v1.7.9
